@@ -1074,6 +1074,101 @@ local function CreateWindow(options)
             return register(feature)
         end
 
+
+        --[[ СПИСОК ВЫБОРА: Tab:AddList({Name, Items={{Title,Subtitle,Value}}, Height, Callback=function(v,item)})
+             feature:SetItems(items) / :GetValue() / :SetValue(v) / :ClearSelection() ]]
+        function tab:AddList(o)
+            o = o or {}
+            local listH = o.Height or 150
+            local card = createCard(listH + 14)
+            label(card, {
+                Text = o.Name or "List", Font = Enum.Font.GothamBold, TextSize = 14,
+                Truncate = Enum.TextTruncate.AtEnd,
+                Size = UDim2.new(1, -20, 0, 18), Position = UDim2.new(0, 13, 0, 7),
+            })
+            local scroll = Instance.new("ScrollingFrame")
+            scroll.Name = "ListScroll"
+            scroll.Position = UDim2.new(0, 9, 0, 28)
+            scroll.Size = UDim2.new(1, -18, 1, -36)
+            scroll.BackgroundTransparency, scroll.BorderSizePixel = 1, 0
+            scroll.ScrollBarThickness = 3
+            scroll.ScrollBarImageColor3 = Theme.Panel
+            scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+            scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+            scroll.Parent = card
+            local layout = Instance.new("UIListLayout")
+            layout.FillDirection, layout.SortOrder = Enum.FillDirection.Vertical, Enum.SortOrder.LayoutOrder
+            layout.Padding = UDim.new(0, 4)
+            layout.Parent = scroll
+
+            local feature = { Name = o.Name or "List", Type = "List" }
+            local value = nil
+            local rows = {}
+            local function paintRows()
+                for _, r in ipairs(rows) do
+                    local sel = (r.value ~= nil and r.value == value)
+                    tw(r.btn, 0.15, { BackgroundTransparency = sel and 0 or 1,
+                        BackgroundColor3 = sel and (Theme.Panel2 or Theme.Panel) or (Theme.Panel2 or Theme.Panel) })
+                end
+            end
+            function feature:SetItems(items)
+                for _, r in ipairs(rows) do r.btn:Destroy() end
+                rows = {}
+                local found = false
+                for i, it in ipairs(items or {}) do
+                    local btn = Instance.new("TextButton")
+                    btn.Name = "ListRow"
+                    btn.LayoutOrder = i
+                    btn.Size = UDim2.new(1, -6, 0, 36)
+                    btn.BackgroundColor3 = Theme.Panel2 or Theme.Panel
+                    btn.BackgroundTransparency = 1
+                    btn.BorderSizePixel = 0
+                    btn.AutoButtonColor = false
+                    btn.Text = ""
+                    corner(btn, 8)
+                    btn.Parent = scroll
+                    local title = label(btn, {
+                        Text = tostring(it.Title or it.Value or ""), Font = Enum.Font.GothamBold, TextSize = 12,
+                        Truncate = Enum.TextTruncate.AtEnd,
+                        Size = UDim2.new(1, -16, 0, 16), Position = UDim2.new(0, 9, 0, 4),
+                    })
+                    label(btn, {
+                        Text = tostring(it.Subtitle or ""), Font = Enum.Font.Gotham, TextSize = 10, Color = Theme.Muted,
+                        Truncate = Enum.TextTruncate.AtEnd,
+                        Size = UDim2.new(1, -16, 0, 13), Position = UDim2.new(0, 9, 0, 20),
+                    })
+                    local row = { btn = btn, value = it.Value, item = it }
+                    table.insert(rows, row)
+                    if it.Value ~= nil and it.Value == value then found = true end
+                    btn.MouseEnter:Connect(function()
+                        if row.value ~= value then tw(btn, 0.12, { BackgroundTransparency = 0.35 }) end
+                    end)
+                    btn.MouseLeave:Connect(function()
+                        if row.value ~= value then tw(btn, 0.12, { BackgroundTransparency = 1 }) end
+                    end)
+                    btn.MouseButton1Click:Connect(function()
+                        value = it.Value
+                        paintRows()
+                        if o.Callback then o.Callback(it.Value, it) end
+                    end)
+                end
+                if not found then value = nil end
+                paintRows()
+            end
+            function feature:GetValue() return value end
+            function feature:SetValue(v)
+                value = v
+                paintRows()
+            end
+            function feature:ClearSelection()
+                value = nil
+                paintRows()
+            end
+            feature:SetItems(o.Items or {})
+            if o.Default ~= nil then value = o.Default paintRows() end
+            return register(feature)
+        end
+
         table.insert(Window.Tabs, tab)
         Window.TabsByName[tabName] = tab
         if #Window.Tabs == 1 then SelectTab(tab) end
@@ -1286,14 +1381,20 @@ local function equipTool(name)
     local t = findTool(name)
     if not t then return nil end
     local char = LP.Character
-    if char and t.Parent ~= char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then pcall(function() hum:EquipTool(t) end) end
-        task.wait(0.35)
-        if t.Parent ~= char then
-            pcall(function() t.Parent = char end)
-            task.wait(0.25)
-        end
+    if not char or t.Parent == char then return t end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then pcall(function() hum:UnequipTools() end) end
+    task.wait(0.15)
+    if hum then pcall(function() hum:EquipTool(t) end) end
+    task.wait(0.3)
+    if t.Parent ~= char then
+        pcall(function() t.Parent = char end)
+        task.wait(0.2)
+    end
+    if t.Parent ~= char then
+        local hum2 = char:FindFirstChildOfClass("Humanoid")
+        if hum2 then pcall(function() hum2:EquipTool(t) end) end
+        task.wait(0.25)
     end
     return t
 end
@@ -1483,6 +1584,11 @@ local function unitsFor(kind, size)
 end
 
 local function cfFrom12(t)
+    if type(t) == "string" then
+        local nums = {}
+        for n in t:gmatch("%-?%d+%.?%d*") do table.insert(nums, tonumber(n)) end
+        if #nums >= 12 then t = nums else return nil end
+    end
     if type(t) ~= "table" or #t < 12 then return nil end
     for i = 1, 12 do if type(t[i]) ~= "number" then return nil end end
     return CFrame.new(t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12])
@@ -1527,7 +1633,14 @@ local function newBuildInfo()
         lo = { math.huge, math.huge, math.huge }, hi = { -math.huge, -math.huge, -math.huge } }
 end
 
-local function addItem(info, it)
+local function infoCenter(info)
+    return Vector3.new((info.lo[1] + info.hi[1]) / 2, info.lo[2], (info.lo[3] + info.hi[3]) / 2)
+end
+
+local function accumulateItem(info, it)
+    if it.ocf == nil then it.ocf = it.cf end
+    if it.osize == nil then it.osize = it.size end
+    if it.okind == nil then it.okind = it.kind end
     info.parts = info.parts + 1
     if type(it.binds) == "table" then info.links = info.links + #it.binds end
     local u = unitsFor(it.kind, it.size)
@@ -1549,7 +1662,23 @@ local function addItem(info, it)
             info.hi[d] = math.max(info.hi[d], pc[d] + ext[d])
         end
     end
+end
+
+local function addItem(info, it)
+    accumulateItem(info, it)
     table.insert(info.items, it)
+end
+
+local function recomputeInfo(info)
+    info.kinds, info.blocks, info.parts, info.links = {}, 0, 0, 0
+    info.lo = { math.huge, math.huge, math.huge }
+    info.hi = { -math.huge, -math.huge, -math.huge }
+    for _, it in ipairs(info.items) do accumulateItem(info, it) end
+end
+
+local function finalizeInfo(info)
+    info.ocenter = infoCenter(info)
+    return info
 end
 
 local function parseButterData(dataTbl) -- { [kind] = { блок, ... } } (формат Butter .Build)
@@ -1574,14 +1703,14 @@ local function parseButterData(dataTbl) -- { [kind] = { блок, ... } } (фо�
             end
         end
     end
-    return info
+    return finalizeInfo(info)
 end
 
 local function parsePartsArray(arr) ---generic { {Name/Kind, CFrame/Position, Size, Color}, ... }
     local info = newBuildInfo()
     for _, p in ipairs(arr) do
         if type(p) == "table" then
-            local cf = cfFrom12(p.CFrame or p.CF or p.Transform)
+            local cf = cfFrom12(p.CFrame or p.CF or p.cf or p.Transform)
             if not cf then
                 local pos = p.Position or p.Pos or p.Location
                 if type(pos) == "Vector3" then
@@ -1595,9 +1724,9 @@ local function parsePartsArray(arr) ---generic { {Name/Kind, CFrame/Position, Si
             end
             if cf then
                 addItem(info, {
-                    kind = tostring(p.Name or p.Kind or p.BlockName or p.Block or p.Type or "WoodBlock"),
+                    kind = tostring(p.Name or p.Kind or p.BlockName or p.BlockType or p.blockType or p.Type or p.Block or "WoodBlock"),
                     cf = cf,
-                    size = sizeFrom(p.Size or p.Scale),
+                    size = sizeFrom(p.Size or p.Scale or p.Dimensions),
                     color = colorFrom(p.Color or p.Colour),
                     tr = tonumber(p.Transparency) or 0,
                     id = p.ID or p.Id,
@@ -1608,27 +1737,22 @@ local function parsePartsArray(arr) ---generic { {Name/Kind, CFrame/Position, Si
             end
         end
     end
-    return info
+    return finalizeInfo(info)
 end
 
-local function parseBuildFile(path)
-    if readfile == nil then return nil, "readfile недоступен в этом исполнителе" end
-    local ok, text = pcall(readfile, path)
-    if not ok or type(text) ~= "string" then return nil, "не читается файл " .. tostring(path) end
-    if text:sub(1, 11) == "BuilderHub_" then return nil, "формат BuilderHub (BH2) не поддерживается" end
-    local ok2, data = pcall(function() return B_Http:JSONDecode(text) end)
-    if not ok2 or type(data) ~= "table" then return nil, "файл не JSON" end
+local function normalizeBuildTable(data)
+    if type(data) ~= "table" then return nil end
     if type(data.Data) == "table" then
         local info = parseButterData(data.Data)
-        if info.parts == 0 then return nil, "в файле нет блоков (Data пуст)" end
-        return info
+        if info.parts > 0 then return info end
+        return nil
     end
     if type(data.data) == "table" then
         local info = parseButterData(data.data)
-        if info.parts == 0 then return nil, "в файле нет блоков" end
-        return info
+        if info.parts > 0 then return info end
+        return nil
     end
-    for _, key in ipairs({ "Blocks", "Parts", "Items", "blocks", "parts", "items" }) do
+    for _, key in ipairs({ "Blocks", "Parts", "Items", "blocks", "parts", "items", "Builds", "builds", "DataBlocks" }) do
         if type(data[key]) == "table" and #data[key] > 0 then
             local info = parsePartsArray(data[key])
             if info.parts > 0 then return info end
@@ -1637,7 +1761,7 @@ local function parseBuildFile(path)
     if #data > 0 then
         local info = parsePartsArray(data)
         if info.parts > 0 then return info end
-        return nil, "массив есть, но блоки не распознаны"
+        return nil
     end
     local looksDict = true
     for k, v in pairs(data) do
@@ -1647,7 +1771,31 @@ local function parseBuildFile(path)
         local info = parseButterData(data)
         if info.parts > 0 then return info end
     end
-    return nil, "неизвестный формат файла"
+    return nil
+end
+
+local function parseBuildFile(path)
+    if readfile == nil then return nil, "readfile недоступен в этом исполнителе" end
+    local ok, text = pcall(readfile, path)
+    if not ok or type(text) ~= "string" then return nil, "не читается файл " .. tostring(path) end
+    if text:sub(1, 11) == "BuilderHub_" then return nil, "формат BuilderHub (BH2) не поддерживается" end
+    local ok2, data = pcall(function() return B_Http:JSONDecode(text) end)
+    if ok2 and type(data) == "table" then
+        local info = normalizeBuildTable(data)
+        if info then return info end
+    end
+    -- Lua-таблица (так постройки сохраняют некоторые хабы, напр. Asu): файл = Lua-код `return {...}`
+    if loadstring then
+        local fn = loadstring(text)
+        if fn then
+            local ok3, tbl = pcall(fn)
+            if ok3 and type(tbl) == "table" then
+                local info = normalizeBuildTable(tbl)
+                if info then return info end
+            end
+        end
+    end
+    return nil, "неизвестный формат файла (не Butter JSON и не Lua-таблица)"
 end
 
 -- сохранение постройки (своей или чужой команды) в формат Butter
@@ -1731,13 +1879,17 @@ end
 local BuildEng = {
     Running = false, Stop = false,
     Info = nil, Path = nil, Name = nil,
-    Offset = Vector3.new(0, 0, 0), Rot = 0, Speed = 4,
+    Offset = Vector3.new(0, 0, 0), Rot = 0, Speed = 4, Scale = 1, Inf = false,
     Ghost = nil,
 }
-local buildStatusLabel, buildFileDropdown, saveOwnerDropdown, saveNameBox
+local buildStatusLabel, buildNeedLabel, buildFileList, saveOwnerDropdown, saveNameBox
+local buildKindsList, replaceToList, panelToggle
+local Panel = { Frame = nil, Viewport = nil, World = nil, Cam = nil, Model = nil, Visible = false,
+    InfoLabel = nil, NeedLabel = nil, StatusLabel = nil, Radius = 20 }
 
 local function buildStatus(t)
     if buildStatusLabel then buildStatusLabel:SetText(t) end
+    if Panel.StatusLabel then Panel.StatusLabel.Text = t end
 end
 
 local function buildCenter(info)
@@ -1806,6 +1958,14 @@ end
 local Index = { claimed = {}, byKind = {} }
 local function indexAdd(m)
     local pp = m:IsA("Model") and (m.PrimaryPart or m:FindFirstChild("PPart"))
+    if not pp then
+        for _ = 1, 20 do
+            task.wait(0.1)
+            pp = m.PrimaryPart or m:FindFirstChild("PPart")
+            if pp then break end
+            if not m.Parent then return end
+        end
+    end
     if not pp then return end
     Index.byKind[m.Name] = Index.byKind[m.Name] or {}
     table.insert(Index.byKind[m.Name], { m = m, pos = pp.Position })
@@ -1830,6 +1990,21 @@ local function indexFind(kind, wpos, tol)
     end
     if best then Index.claimed[best.m] = true return best.m end
     return nil
+end
+
+local function claimRefresh(job, tol)
+    local root = myBlocksFolder()
+    indexReset(root)
+    for _, j in ipairs(job.items) do
+        if j.model then Index.claimed[j.model] = true end
+    end
+    for _, passTol in ipairs({ tol or 2.5, 4.5, 7 }) do
+        for _, j in ipairs(job.items) do
+            if not j.model and j.wpos then
+                j.model = indexFind(j.kind, j.wpos, passTol)
+            end
+        end
+    end
 end
 
 local function concForSpeed(speed)
@@ -1866,9 +2041,76 @@ local function prepJob(info)
     return { items = items, byId = byId, info = info }
 end
 
+-- Inf Blocks (как в Butter): масштабируемый блок ставится 2x2x2, растягивается и
+-- удаляется — удаление возвращает блоки по объёму, запас растёт без фарма.
+local function dupeOnce(kind)
+    local root = myBlocksFolder()
+    if not root then return false end
+    local zone = myZone()
+    if not zone then return false end
+    local bt = equipTool("BuildingTool")
+    local rf = bt and bt:FindFirstChild("RF")
+    if not rf then return false end
+    local spot = zone.CFrame * CFrame.new(0, 60, 0)
+    local before = bodVal(kind)
+    local snap = {}
+    for _, m in ipairs(root:GetChildren()) do snap[m] = true end
+    local d = LP and LP.Data and LP.Data:FindFirstChild(kind)
+    pcall(function() rf:InvokeServer(kind, d and d.Value or 1, nil, nil, true, spot, false, false) end)
+    local model, t0 = nil, os.clock()
+    while os.clock() - t0 < 3 and not model and not BuildEng.Stop do
+        for _, m in ipairs(root:GetChildren()) do
+            if not snap[m] and m.Name == kind then model = m break end
+        end
+        if not model then task.wait(0.1) end
+    end
+    if not model then return false end
+    local st = equipTool("ScalingTool")
+    local srf = st and st:FindFirstChild("RF")
+    local big = Vector3.new(12, 12, 12)
+    if srf then
+        for _ = 1, 2 do
+            pcall(function() srf:InvokeServer(model, big, spot) end)
+            task.wait(0.3)
+            if model.PrimaryPart and model.PrimaryPart.Size.X >= 11 then break end
+        end
+    end
+    local dt = equipTool("DeleteTool")
+    local drf = dt and dt:FindFirstChild("RF")
+    if drf then pcall(function() drf:InvokeServer(model) end) end
+    local t1 = os.clock()
+    while os.clock() - t1 < 2 and not BuildEng.Stop do
+        if bodVal(kind) > before then return true end
+        task.wait(0.15)
+    end
+    return bodVal(kind) > before
+end
+
+local function ensureInfStock(job)
+    if not BuildEng.Inf then return end
+    for kind, need in pairs(job.info.kinds) do
+        if SCALABLE[kind] and not BuildEng.Stop then
+            local have = bodVal(kind)
+            local cycles = 0
+            while have < need and cycles < 12 and not BuildEng.Stop do
+                local before = bodVal(kind)
+                if not dupeOnce(kind) then
+                    buildStatus("Inf Blocks: дюп для " .. kind .. " не сработал (сервер не вернул блоки) — строю как обычно")
+                    break
+                end
+                have = bodVal(kind)
+                cycles = cycles + 1
+                buildStatus(string.format("Inf Blocks: %s %d -> %d (надо %d)", kind, before, have, need))
+            end
+        end
+    end
+end
+
 local function stagePlace(job)
     local root = myBlocksFolder()
     if not root then buildStatus("Нет папки Blocks/" .. (LP and LP.Name or "?")) return false end
+    ensureInfStock(job)
+    if BuildEng.Stop then return false end
     indexReset(root)
     local conn = root.ChildAdded:Connect(function(m)
         task.spawn(function()
@@ -1904,20 +2146,19 @@ local function stagePlace(job)
         end
     end)
     local t0 = os.clock()
-    while os.clock() - t0 < 3 and not BuildEng.Stop do
+    while os.clock() - t0 < 6 and not BuildEng.Stop do
+        claimRefresh(job, 2.5)
         local missing = false
         for _, j in ipairs(job.items) do
-            if not j.model and j.wpos then
-                local m = indexFind(j.kind, j.wpos, 1.5)
-                if m then j.model = m else missing = true end
-            end
+            if not j.model then missing = true break end
         end
         if not missing then break end
-        task.wait(0.15)
+        task.wait(0.4)
     end
     if conn then conn:Disconnect() end
     local placed = 0
     for _, j in ipairs(job.items) do if j.model then placed = placed + 1 end end
+    print(string.format("[BABFT] claimed %d/%d models", placed, #job.items))
     return placed
 end
 
@@ -1925,52 +2166,80 @@ local function stageScale(job)
     local st = findTool("ScalingTool")
     local rf = st and st:FindFirstChild("RF")
     if not rf then return 0 end
-    local todo = {}
-    for _, j in ipairs(job.items) do
-        if j.model and j.model.Parent and isResizable(j.kind) then
-            local s = j.it.size
-            if not (s.X == 2 and s.Y == 2 and s.Z == 2) then table.insert(todo, j) end
-        end
-    end
-    if #todo == 0 then return 0 end
     equipTool("ScalingTool")
-    buildStatus(string.format("Стройка: размеры… 0/%d", #todo))
-    local done = 0
-    runPool(math.min(concForSpeed(BuildEng.Speed), 24), #todo, function(i)
-        local j = todo[i]
-        pcall(function() rf:InvokeServer(j.model, j.it.size, j.wcf) end)
-        done = done + 1
-        if done % 50 == 0 or done == #todo then
-            buildStatus(string.format("Стройка: размеры… %d/%d", done, #todo))
+    local totalFixed = 0
+    for round = 1, 3 do
+        if BuildEng.Stop then break end
+        claimRefresh(job)
+        local todo = {}
+        for _, j in ipairs(job.items) do
+            if j.model and j.model.Parent and j.model.PrimaryPart and isResizable(j.kind) then
+                local cur = j.model.PrimaryPart.Size
+                local want = j.it.size
+                if math.abs(cur.X - want.X) > 0.02 or math.abs(cur.Y - want.Y) > 0.02 or math.abs(cur.Z - want.Z) > 0.02 then
+                    table.insert(todo, j)
+                end
+            end
         end
-    end)
-    return #todo
+        if #todo == 0 then break end
+        buildStatus(string.format("Стройка: размеры… круг %d, %d блоков", round, #todo))
+        local done = 0
+        runPool(math.min(concForSpeed(BuildEng.Speed), 24), #todo, function(i)
+            local j = todo[i]
+            local cfArg = j.wcf
+            if round >= 2 and j.model and j.model.PrimaryPart then
+                cfArg = j.model.PrimaryPart.CFrame
+            end
+            pcall(function() rf:InvokeServer(j.model, j.it.size, cfArg) end)
+            done = done + 1
+            if done % 50 == 0 or done == #todo then
+                buildStatus(string.format("Стройка: размеры… %d/%d", done, #todo))
+            end
+        end)
+        totalFixed = totalFixed + #todo
+        task.wait(0.4)
+    end
+    return totalFixed
 end
 
 local function stagePaint(job)
     local pt = findTool("PaintingTool")
     local rf = pt and pt:FindFirstChild("RF")
     if not rf then return 0 end
-    local list = {}
-    for _, j in ipairs(job.items) do
-        if j.model and j.model.Parent then table.insert(list, { j.model, j.it.color }) end
-    end
-    if #list == 0 then return 0 end
     equipTool("PaintingTool")
-    local total = #list
-    local i = 1
-    while i <= total and not BuildEng.Stop do
-        local chunk = {}
-        for k = i, math.min(i + 99, total) do table.insert(chunk, list[k]) end
-        pcall(function() rf:InvokeServer(chunk) end)
-        i = i + 100
-        buildStatus(string.format("Стройка: краска… %d/%d", math.min(i - 1, total), total))
-        task.wait()
+    local totalFixed = 0
+    for round = 1, 3 do
+        if BuildEng.Stop then break end
+        claimRefresh(job)
+        local list = {}
+        for _, j in ipairs(job.items) do
+            local m = j.model
+            if m and m.Parent and m.PrimaryPart then
+                local cur = m.PrimaryPart.Color
+                local want = j.it.color
+                if math.abs(cur.R - want.R) > 0.01 or math.abs(cur.G - want.G) > 0.01 or math.abs(cur.B - want.B) > 0.01 then
+                    table.insert(list, { m, want })
+                end
+            end
+        end
+        if #list == 0 then break end
+        local total = #list
+        local i = 1
+        while i <= total and not BuildEng.Stop do
+            local chunk = {}
+            for k = i, math.min(i + 99, total) do table.insert(chunk, list[k]) end
+            pcall(function() rf:InvokeServer(chunk) end)
+            i = i + 100
+            buildStatus(string.format("Стройка: краска… круг %d, %d/%d", round, math.min(i - 1, total), total))
+            task.wait()
+        end
+        totalFixed = totalFixed + total
+        task.wait(0.4)
     end
-    return total
+    return totalFixed
 end
 
-local function stageProps(job)
+local function stagePropsPass(job)
     local pt = findTool("PropertiesTool")
     local rf = pt and pt:FindFirstChild("SetPropertieRF")
     if not rf then return 0 end
@@ -2067,7 +2336,21 @@ local function stageProps(job)
     return totalOps
 end
 
-local function stageAnchored(job)
+local function stageProps(job)
+    local total = 0
+    for round = 1, 2 do
+        if BuildEng.Stop then break end
+        claimRefresh(job)
+        local n = stagePropsPass(job)
+        total = total + n
+        if n == 0 then break end
+        task.wait(0.3)
+    end
+    print(string.format("[BABFT] props operations: %d", total))
+    return total
+end
+
+local function stageAnchoredPass(job)
     local pt = findTool("PropertiesTool")
     local rf = pt and pt:FindFirstChild("SetPropertieRF")
     if not rf then return 0 end
@@ -2090,6 +2373,19 @@ local function stageAnchored(job)
         task.wait()
     end
     return #list
+end
+
+local function stageAnchored(job)
+    local total = 0
+    for round = 1, 2 do
+        if BuildEng.Stop then break end
+        claimRefresh(job)
+        local n = stageAnchoredPass(job)
+        total = total + n
+        if n == 0 then break end
+        task.wait(0.3)
+    end
+    return total
 end
 
 local function addInputs(inputs, receiver)
@@ -2174,19 +2470,22 @@ local function runBuild()
     local okAll, err = pcall(function()
         local placed = stagePlace(job)
         if placed == false or BuildEng.Stop then return end
-        stageScale(job)
+        buildStatus(string.format("Стройка: размеры… (моделей %d/%d)", placed, #job.items))
+        local nScale = stageScale(job)
         if BuildEng.Stop then return end
-        stagePaint(job)
+        local nPaint = stagePaint(job)
         if BuildEng.Stop then return end
-        stageProps(job)
+        local nProps = stageProps(job)
         if BuildEng.Stop then return end
         local totalLinks = stageBinds(job)
         if BuildEng.Stop then return end
-        stageAnchored(job)
+        local nAnch = stageAnchored(job)
         local placedN = 0
         for _, j in ipairs(job.items) do if j.model then placedN = placedN + 1 end end
-        buildStatus(string.format("Готово за %s · стоит %d/%d блоков · связей в файле: %d",
-            fmtDur(os.clock() - t0), placedN, #job.items, totalLinks))
+        print(string.format("[BABFT] build done: placed=%d/%d scale=%d paint=%d props=%d links=%d anchored=%d",
+            placedN, #job.items, nScale, nPaint, nProps, totalLinks, nAnch))
+        buildStatus(string.format("Готово за %s · стоит %d/%d · размеры: %d · краска: %d · настройки: %d · связей: %d",
+            fmtDur(os.clock() - t0), placedN, #job.items, nScale, nPaint, nProps, totalLinks))
     end)
     if not okAll then buildStatus("Ошибка стройки: " .. tostring(err)) end
     if BuildEng.Stop then buildStatus("Стройка остановлена пользователем") end
@@ -2194,56 +2493,441 @@ local function runBuild()
 end
 
 -- список файлов построек: builds/ + Butter-Builds/
+-- отдельное окно предпросмотра сбоку: 3D-постройка во ViewportFrame (как в Asu Hub)
+local function panelCorner(obj, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = obj
+end
+
+local function needText(info)
+    if not info then return "Файл не выбран." end
+    local lines = { string.format("Блоков (инв.): %d · деталей: %d · связей: %d",
+        info.blocks, info.parts, info.links) }
+    local kinds = {}
+    for k in pairs(info.kinds) do table.insert(kinds, k) end
+    table.sort(kinds, function(a, b) return info.kinds[a] > info.kinds[b] end)
+    for _, k in ipairs(kinds) do
+        local need = info.kinds[k]
+        local have = bodVal(k)
+        local mark = have >= need and "" or "  НЕ ХВАТАЕТ x" .. (need - have)
+        table.insert(lines, string.format("%s: надо %d · есть %d%s", k, need, have, mark))
+    end
+    return table.concat(lines, "\n")
+end
+
+local function rebuildPanelPreview()
+    if not Panel.World then return end
+    for _, ch in ipairs(Panel.World:GetChildren()) do ch:Destroy() end
+    Panel.Model = nil
+    local info = BuildEng.Info
+    if not info then return end
+    local c = info.ocenter or buildCenter(info)
+    local model = Instance.new("Model")
+    model.Name = "PanelPreview"
+    local n = #info.items
+    local step = math.max(1, math.ceil(n / 2500))
+    local iter = 0
+    for i = 1, n, step do
+        local it = info.items[i]
+        local part = Instance.new("Part")
+        part.Name = it.kind
+        part.Size = it.size
+        part.CFrame = CFrame.new(it.cf.Position - c) * it.cf.Rotation
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        part.Material = Enum.Material.SmoothPlastic
+        part.Color = it.color
+        part.Transparency = 0.15
+        part.Parent = model
+        iter = iter + 1
+        if iter % 300 == 0 then task.wait() end
+    end
+    model.Parent = Panel.World
+    Panel.Model = model
+    local dx, dy, dz = info.hi[1] - info.lo[1], info.hi[2] - info.lo[2], info.hi[3] - info.lo[3]
+    Panel.Radius = math.max(8, math.sqrt(dx * dx + dy * dy + dz * dz) / 2)
+end
+
+local function updatePanelInfo()
+    if not Panel.Frame then return end
+    local info = BuildEng.Info
+    if Panel.InfoLabel then
+        if info then
+            Panel.InfoLabel.Text = (BuildEng.Name or "?") .. " · деталей " .. info.parts .. " · связей " .. info.links
+        else
+            Panel.InfoLabel.Text = "Файл не выбран"
+        end
+    end
+    if Panel.NeedLabel then
+        Panel.NeedLabel.Text = needText(info)
+    end
+end
+
+local function setPanelVisible(v)
+    buildPreviewPanel()
+    if not Panel.Frame then return end
+    Panel.Visible = v and true or false
+    Panel.Frame.Visible = Panel.Visible
+    if Panel.Visible then
+        rebuildPanelPreview()
+        updatePanelInfo()
+    end
+end
+
+function buildPreviewPanel()
+    if Panel.Frame then return end
+    local gui = NebWindow.Gui
+    if not gui then return end
+    local fr = Instance.new("Frame")
+    fr.Name = "BuilderPanel"
+    fr.AnchorPoint = Vector2.new(1, 0.5)
+    fr.Position = UDim2.new(1, -14, 0.5, 0)
+    fr.Size = UDim2.fromOffset(304, 452)
+    fr.BackgroundColor3 = Theme.Panel
+    fr.BorderSizePixel = 0
+    fr.ZIndex = 40
+    panelCorner(fr, 14)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color, stroke.Thickness = Theme.Stroke, 1
+    stroke.Parent = fr
+    Panel.Frame = fr
+
+    local header = Instance.new("TextButton")
+    header.Name = "PanelHeader"
+    header.Size = UDim2.new(1, 0, 0, 36)
+    header.BackgroundTransparency = 1
+    header.AutoButtonColor = false
+    header.Text = ""
+    header.ZIndex = 41
+    header.Parent = fr
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Font, title.TextSize, title.TextColor3 = Enum.Font.GothamBold, 13, Theme.Text
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Text = "Предпросмотр постройки"
+    title.Position = UDim2.new(0, 12, 0, 8)
+    title.Size = UDim2.new(1, -50, 0, 18)
+    title.ZIndex = 42
+    title.Parent = fr
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "PanelClose"
+    closeBtn.Position = UDim2.new(1, -34, 0, 6)
+    closeBtn.Size = UDim2.new(0, 24, 0, 24)
+    closeBtn.BackgroundColor3 = Theme.Panel
+    closeBtn.BorderSizePixel = 0
+    closeBtn.AutoButtonColor = false
+    closeBtn.Font, closeBtn.TextSize, closeBtn.TextColor3 = Enum.Font.GothamBold, 12, Theme.Text
+    closeBtn.Text = "X"
+    closeBtn.ZIndex = 42
+    panelCorner(closeBtn, 7)
+    closeBtn.Parent = fr
+    closeBtn.MouseButton1Click:Connect(function()
+        Panel.Visible = false
+        fr.Visible = false
+        if panelToggle then panelToggle:SetValue(false) end
+    end)
+
+    local dragging, dragStart, startPos = false, nil, nil
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = fr.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and dragStart and startPos
+            and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            fr.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    local vp = Instance.new("ViewportFrame")
+    vp.Name = "PreviewViewport"
+    vp.Position = UDim2.new(0, 10, 0, 42)
+    vp.Size = UDim2.new(1, -20, 0, 216)
+    vp.BackgroundColor3 = Theme.Background
+    vp.BorderSizePixel = 0
+    vp.ZIndex = 41
+    panelCorner(vp, 10)
+    vp.Parent = fr
+    local world = Instance.new("WorldModel")
+    world.Parent = vp
+    local cam = Instance.new("Camera")
+    cam.FieldOfView = 50
+    cam.Parent = vp
+    vp.CurrentCamera = cam
+    Panel.Viewport, Panel.World, Panel.Cam = vp, world, cam
+
+    local function plabel(y, h, bold)
+        local l = Instance.new("TextLabel")
+        l.BackgroundTransparency = 1
+        l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+        l.TextSize = bold and 12 or 11
+        l.TextColor3 = bold and Theme.Text or Theme.Muted
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        l.TextWrapped = true
+        l.Position = UDim2.new(0, 12, 0, y)
+        l.Size = UDim2.new(1, -24, 0, h)
+        l.ZIndex = 41
+        l.Parent = fr
+        return l
+    end
+    Panel.InfoLabel = plabel(266, 32, true)
+    Panel.InfoLabel.Text = "Файл не выбран"
+    Panel.NeedLabel = plabel(300, 84, false)
+    Panel.NeedLabel.Text = "…"
+    Panel.StatusLabel = plabel(388, 34, false)
+    Panel.StatusLabel.Text = ""
+
+    local startB = Instance.new("TextButton")
+    startB.Name = "PanelStart"
+    startB.Position = UDim2.new(0, 10, 1, -44)
+    startB.Size = UDim2.new(0.5, -15, 0, 32)
+    startB.BackgroundColor3 = Theme.Text
+    startB.BorderSizePixel = 0
+    startB.AutoButtonColor = false
+    startB.Font, startB.TextSize, startB.TextColor3 = Enum.Font.GothamBold, 13, Theme.Background
+    startB.Text = "Стройка"
+    startB.ZIndex = 42
+    panelCorner(startB, 9)
+    startB.Parent = fr
+    startB.MouseButton1Click:Connect(function() task.spawn(runBuild) end)
+    local stopB = Instance.new("TextButton")
+    stopB.Name = "PanelStop"
+    stopB.Position = UDim2.new(0.5, 5, 1, -44)
+    stopB.Size = UDim2.new(0.5, -15, 0, 32)
+    stopB.BackgroundColor3 = Theme.Panel
+    stopB.BorderSizePixel = 0
+    stopB.AutoButtonColor = false
+    stopB.Font, stopB.TextSize, stopB.TextColor3 = Enum.Font.GothamBold, 13, Theme.Text
+    stopB.Text = "Стоп"
+    stopB.ZIndex = 42
+    panelCorner(stopB, 9)
+    stopB.Parent = fr
+    stopB.MouseButton1Click:Connect(function() BuildEng.Stop = true end)
+
+    fr.Parent = gui
+    fr.Visible = false
+end
+
+task.spawn(function()
+    while true do
+        task.wait()
+        if Panel.Visible and Panel.Frame and Panel.Frame.Visible and Panel.Model and Panel.Cam then
+            local t = os.clock() * 0.35
+            local r = (Panel.Radius or 20) * 1.5
+            local pos = Vector3.new(math.sin(t) * r, (Panel.Radius or 20) * 0.85 + 4, math.cos(t) * r)
+            Panel.Cam.CFrame = CFrame.new(pos, Vector3.zero)
+        end
+    end
+end)
+
+-- диагностика тулзов: ставит один блок и проверяет размер/краску/прозрачность вживую
+local function testBuildTools()
+    task.spawn(function()
+        local lines = { "Диагностика тулзов:" }
+        local function dl(t)
+            table.insert(lines, t)
+            buildStatus(table.concat(lines, "\n"))
+            print("[BABFT-DIAG] " .. t)
+        end
+        local zone = myZone()
+        local root = myBlocksFolder()
+        if not zone or not root then dl("нет зоны или папки блоков") return end
+        local spot = zone.CFrame * CFrame.new(0, 8, 0)
+        local snap = {}
+        for _, m in ipairs(root:GetChildren()) do snap[m] = true end
+        local bt = equipTool("BuildingTool")
+        local brf = bt and bt:FindFirstChild("RF")
+        if not brf then dl("нет BuildingTool.RF") return end
+        local d = LP and LP.Data and LP.Data:FindFirstChild("WoodBlock")
+        pcall(function() brf:InvokeServer("WoodBlock", d and d.Value or 1, nil, nil, true, spot, false, false) end)
+        local model, t0 = nil, os.clock()
+        while os.clock() - t0 < 4 and not model do
+            for _, m in ipairs(root:GetChildren()) do if not snap[m] then model = m break end end
+            if not model then task.wait(0.1) end
+        end
+        if not model then dl("постановка: FAIL (блок не появился)") return end
+        dl("постановка: OK")
+        indexReset(root)
+        local found = indexFind("WoodBlock", spot.Position, 2.5)
+        dl(found and "захват модели: OK" or "захват модели: FAIL")
+        local st = equipTool("ScalingTool")
+        local srf = st and st:FindFirstChild("RF")
+        local scaleOk = false
+        if srf then
+            for _ = 1, 2 do
+                pcall(function() srf:InvokeServer(model, Vector3.new(6, 3, 3), spot) end)
+                task.wait(0.4)
+                if model.PrimaryPart and math.abs(model.PrimaryPart.Size.X - 6) < 0.05 then scaleOk = true break end
+            end
+        end
+        dl(scaleOk and "размер: OK" or "размер: FAIL (ScalingTool)")
+        local pt = equipTool("PaintingTool")
+        local prf = pt and pt:FindFirstChild("RF")
+        local paintOk = false
+        if prf then
+            local red = Color3.fromRGB(255, 0, 0)
+            for _ = 1, 2 do
+                pcall(function() prf:InvokeServer({ { model, red } }) end)
+                task.wait(0.4)
+                local c = model.PrimaryPart and model.PrimaryPart.Color
+                if c and c.R > 0.9 and c.G < 0.1 then paintOk = true break end
+            end
+        end
+        dl(paintOk and "краска: OK" or "краска: FAIL (PaintingTool)")
+        local prt = equipTool("PropertiesTool")
+        local trf = prt and prt:FindFirstChild("SetPropertieRF")
+        if trf then pcall(function() trf:InvokeServer("Transparency", { model }, "50") end) end
+        task.wait(0.4)
+        local tr = 0
+        pcall(function() tr = tonumber(model:GetAttribute("Transparency")) or 0 end)
+        dl(math.abs(tr - 0.5) < 0.01 and "прозрачность: OK" or "прозрачность: FAIL (PropertiesTool)")
+        local dt = equipTool("DeleteTool")
+        local drf = dt and dt:FindFirstChild("RF")
+        if drf then pcall(function() drf:InvokeServer(model) end) end
+        dl("тестовый блок удалён")
+    end)
+end
+
 local buildFilesByName = {}
+local function fileSizeText(path)
+    if readfile then
+        local ok, data = pcall(readfile, path)
+        if ok and type(data) == "string" then
+            return string.format("%.1f KB", #data / 1024)
+        end
+    end
+    return "?"
+end
+
 local function refreshBuildList()
     ensureFolder("builds")
     buildFilesByName = {}
-    local names = {}
+    local items, seenPath = {}, {}
     local function scan(dir)
         for _, f in ipairs(listDirFiles(dir)) do
             local low = f.name:lower()
-            if low:sub(-6) == ".build" or low:sub(-5) == ".json" then
-                if not buildFilesByName[f.name] then
+            if low:sub(-6) == ".build" or low:sub(-5) == ".json" or low:sub(-4) == ".asu" or low:sub(-4) == ".lua" then
+                if not seenPath[f.path] then
+                    seenPath[f.path] = true
                     buildFilesByName[f.name] = f.path
-                    table.insert(names, f.name)
+                    table.insert(items, { Title = f.name, Subtitle = dir .. " \194\183 " .. fileSizeText(f.path), Value = f.path })
                 end
             end
         end
     end
     scan("builds")
     scan("Butter-Builds")
-    table.sort(names)
-    if buildFileDropdown then buildFileDropdown:SetOptions(names) end
-    if #names == 0 then
-        buildStatus("В builds/ нет .build/.json файлов. Положите сюда файлы построек Butter (папка builds в workspace исполнителя).")
+    table.sort(items, function(a, b) return a.Title:lower() < b.Title:lower() end)
+    if buildFileList then buildFileList:SetItems(items) end
+    if #items == 0 then
+        buildStatus("В builds/ нет файлов построек (.Build/.json/.asu/.lua). Положите файлы в папку builds в workspace исполнителя.")
     else
-        buildStatus(string.format("Файлов построек: %d. Выберите файл и нажмите «Предпросмотр».", #names))
+        buildStatus(string.format("Файлов построек: %d. Кликните файл в списке — откроется предпросмотр.", #items))
     end
-    return names
+    return items
+end
+
+-- трансформации постройки: масштаб + замена одного вида блока на другой
+local replaceFrom, replaceTo = "(нет)", "WoodBlock"
+
+local function updateNeedLabel()
+    if not buildNeedLabel then return end
+    buildNeedLabel:SetText(needText(BuildEng.Info))
+end
+
+local function applyTransforms()
+    local info = BuildEng.Info
+    if not info then return end
+    local f = BuildEng.Scale or 1
+    local c = info.ocenter
+    for _, it in ipairs(info.items) do
+        it.kind = it.okind
+        if f ~= 1 and it.ocf and c then
+            it.cf = CFrame.new(c + (it.ocf.Position - c) * f) * it.ocf.Rotation
+            it.size = it.osize * f
+        else
+            it.cf = it.ocf
+            it.size = it.osize
+        end
+        if replaceFrom ~= "(нет)" and it.kind == replaceFrom then
+            it.kind = replaceTo
+        end
+    end
+    recomputeInfo(info)
+    refreshGhostSoon()
+    updateNeedLabel()
+    if Panel.Visible then
+        rebuildPanelPreview()
+        updatePanelInfo()
+    end
+end
+
+local function inventoryListItems()
+    local seen, rows = {}, {}
+    local function add(k)
+        if not seen[k] then
+            seen[k] = true
+            table.insert(rows, { Title = k, Subtitle = "есть " .. bodVal(k), Value = k })
+        end
+    end
+    for _, k in ipairs(SHOP_ITEMS) do add(k) end
+    local d = LP and LP:FindFirstChild("Data")
+    if d then
+        for _, ch in ipairs(d:GetChildren()) do
+            if ch.Name ~= "Gold" then add(ch.Name) end
+        end
+    end
+    table.sort(rows, function(a, b) return a.Title:lower() < b.Title:lower() end)
+    return rows
 end
 
 local function doPreview()
-    if not BuildEng.Path then buildStatus("Сначала выберите файл постройки из списка") return end
+    if not BuildEng.Path then buildStatus("Сначала выберите файл постройки в списке") return end
     buildStatus("Читаю файл…")
     task.spawn(function()
         local info, err = parseBuildFile(BuildEng.Path)
         if not info then buildStatus("Ошибка файла: " .. tostring(err)) return end
         BuildEng.Info = info
-        showGhost()
-        local missing = {}
-        for kind, need in pairs(info.kinds) do
-            local have = bodVal(kind)
-            if have < need then
-                table.insert(missing, string.format("%s: надо %d, есть %d", kind, need, have))
+        if buildKindsList then
+            local kindsSet, kindsList = {}, {}
+            for _, it in ipairs(info.items) do
+                if not kindsSet[it.okind] then
+                    kindsSet[it.okind] = true
+                    table.insert(kindsList, it.okind)
+                end
             end
+            local rows = {}
+            for _, k in ipairs(kindsList) do
+                table.insert(rows, { Title = k,
+                    Subtitle = "надо " .. (info.kinds[k] or 0) .. " · есть " .. bodVal(k), Value = k })
+            end
+            table.sort(rows, function(a, b) return a.Title:lower() < b.Title:lower() end)
+            buildKindsList:SetItems(rows)
         end
-        table.sort(missing)
-        local missText = "\nИнвентаря хватает"
-        if #missing > 0 then
-            missText = "\nНе хватает: " .. table.concat(missing, ", "):sub(1, 200)
+        if replaceToList then
+            replaceToList:SetItems(inventoryListItems())
         end
-        buildStatus(string.format("%s\nБлоков: %d (деталей %d) · связей: %d%s",
-            BuildEng.Name or BuildEng.Path, info.blocks, info.parts, info.links, missText))
+        applyTransforms()
+        showGhost()
+        updateNeedLabel()
+        setPanelVisible(true)
+        if panelToggle then panelToggle:SetValue(true) end
+        buildStatus(string.format("%s\nБлоков: %d (деталей %d) \194\183 связей: %d",
+            BuildEng.Name or BuildEng.Path, info.blocks, info.parts, info.links))
     end)
 end
 
@@ -2290,14 +2974,16 @@ local function doSaveBuild()
     end)
 end
 
-buildStatusLabel = buildTab:AddLabel({ Name = "Автобилдер", Height = 62,
-    Text = "Папка builds/ в workspace исполнителя. Поддерживаются .Build формата Butter и JSON-постройки." })
+buildStatusLabel = buildTab:AddLabel({ Name = "Автобилдер", Height = 52,
+    Text = "Папка builds/ в workspace исполнителя. Клик по файлу в списке — предпросмотр постройки." })
 
-buildFileDropdown = buildTab:AddDropdown({ Name = "Файл постройки", Options = {}, Default = nil,
-    Callback = function(v)
-        BuildEng.Path = buildFilesByName[v]
-        BuildEng.Name = v
-        buildStatus("Выбран: " .. tostring(v) .. " — нажмите «Предпросмотр»")
+buildNeedLabel = buildTab:AddLabel({ Name = "Нужно / есть", Height = 132, Text = "Файл не выбран." })
+
+buildFileList = buildTab:AddList({ Name = "Файлы построек", Height = 168, Items = {},
+    Callback = function(path, item)
+        BuildEng.Path = path
+        BuildEng.Name = item and item.Title or path
+        doPreview()
     end })
 
 buildTab:AddButton({ Name = "Обновить список файлов", ButtonText = "Обновить", Callback = refreshBuildList })
@@ -2309,6 +2995,37 @@ end })
 
 buildTab:AddSlider({ Name = "Скорость стройки", Min = 1, Max = 10, Default = 4, Increment = 1,
     Callback = function(v) BuildEng.Speed = clampIdx(v, 1, 10) end })
+
+buildTab:AddSlider({ Name = "Масштаб постройки", Min = 0.25, Max = 3, Default = 1, Increment = 0.05,
+    Callback = function(v)
+        BuildEng.Scale = math.floor(v * 20 + 0.5) / 20
+        applyTransforms()
+    end })
+
+buildKindsList = buildTab:AddList({ Name = "Блоки в постройке (замена: шаг 1)", Height = 150, Items = {},
+    Callback = function(kind)
+        replaceFrom = kind
+        applyTransforms()
+        buildStatus("Замена: " .. tostring(replaceFrom) .. " → " .. tostring(replaceTo) .. " (шаг 2: выберите, на какой заменить, ниже)")
+    end })
+replaceToList = buildTab:AddList({ Name = "Заменить на (шаг 2)", Height = 150, Items = {},
+    Callback = function(kind)
+        replaceTo = kind
+        applyTransforms()
+        buildStatus("Замена: " .. tostring(replaceFrom) .. " → " .. tostring(replaceTo))
+    end })
+buildTab:AddButton({ Name = "Сбросить замену", ButtonText = "Сброс", Callback = function()
+    replaceFrom = "(нет)"
+    if buildKindsList then buildKindsList:ClearSelection() end
+    applyTransforms()
+    buildStatus("Замена блоков сброшена")
+end })
+buildTab:AddLabel({ Name = "Замена подсказка", Height = 40,
+    Text = "Шаг 1: кликните вид в постройке. Шаг 2: кликните, на какой его заменить. Сброс — кнопка выше." })
+
+panelToggle = buildTab:AddToggle({ Name = "Панель предпросмотра", Default = false, Callback = function(state)
+    setPanelVisible(state)
+end })
 
 buildTab:AddDropdown({ Name = "Поворот", Options = { "0", "90", "180", "270" }, Default = "0",
     Callback = function(v) BuildEng.Rot = math.floor((tonumber(v) or 0) / 90) refreshGhostSoon() end })
@@ -2323,11 +3040,18 @@ buildTab:AddSlider({ Name = "Сдвиг Z", Min = -60, Max = 60, Default = 0, In
     BuildEng.Offset = Vector3.new(BuildEng.Offset.X, BuildEng.Offset.Y, v) refreshGhostSoon()
 end })
 
+buildTab:AddToggle({ Name = "Inf Blocks (dupe)", Default = false, Callback = function(state)
+    BuildEng.Inf = state
+end })
+buildTab:AddLabel({ Name = "Inf подсказка", Height = 46,
+    Text = "Inf Blocks: для масштабируемых блоков запас наращивается дюпом (поставил 2x2x2, растянул, удалил с возвратом по объёму). Нужно минимум 5 блоков вида." })
+
 buildTab:AddButton({ Name = "Стройка", ButtonText = "СТАРТ", Callback = function() task.spawn(runBuild) end })
 buildTab:AddButton({ Name = "Остановить стройку", ButtonText = "Стоп", Callback = function()
     BuildEng.Stop = true
     buildStatus("Останавливаю стройку…")
 end })
+buildTab:AddButton({ Name = "Диагностика тулзов", ButtonText = "Тест", Callback = testBuildTools })
 
 buildTab:AddLabel({ Name = "Сохранение", Height = 40,
     Text = "Снять постройку с участка (своей или чужой команды) и сохранить в builds/*.Build (формат Butter)." })
@@ -2637,8 +3361,8 @@ end })
 -- RADIO: MP3 из папки Music (getsynasset/rbxassetfile), rbxassetid, ссылка
 ----------------------------------------------------------------------
 local Radio = { Sound = nil, Volume = 0.5, Track = nil, Playing = false }
-local radioStatusLabel, musicDropdown, radioInputBox
-local radioTrackName = nil
+local radioStatusLabel, musicList, radioInputBox
+local radioTrackPath, radioTrackName = nil, nil
 
 local function radioStatus(t)
     if radioStatusLabel then radioStatusLabel:SetText(t) end
@@ -2677,34 +3401,66 @@ local musicFilesByName = {}
 local function refreshMusicList()
     ensureFolder("Music")
     musicFilesByName = {}
-    local names = {}
+    local items = {}
     for _, f in ipairs(listDirFiles("Music")) do
         local low = f.name:lower()
         if low:sub(-4) == ".mp3" or low:sub(-4) == ".ogg" or low:sub(-4) == ".wav" then
             musicFilesByName[f.name] = f.path
-            table.insert(names, f.name)
+            table.insert(items, { Title = f.name, Subtitle = "Music \194\183 " .. fileSizeText(f.path), Value = f.path })
         end
     end
-    table.sort(names)
-    if musicDropdown then musicDropdown:SetOptions(names) end
-    if #names == 0 then
+    table.sort(items, function(a, b) return a.Title:lower() < b.Title:lower() end)
+    if musicList then musicList:SetItems(items) end
+    if #items == 0 then
         radioStatus("В папке Music пока нет .mp3/.ogg/.wav — положите файлы в Music/ рядом со скриптом и нажмите «Обновить Music».")
     else
-        radioStatus(string.format("В Music: %d файл(ов). Выберите трек и нажмите «Играть выбранный».", #names))
+        radioStatus(string.format("В Music: %d файл(ов). Кликните трек в списке, чтобы играть.", #items))
     end
-    return names
+    return items
 end
 
 local function playLocalFile(path, name)
-    local id = nil
-    if getsynasset then
-        local ok, a = pcall(getsynasset, path)
-        if ok and a and a ~= "" then id = a end
-    end
-    if not id then id = "rbxassetfile://" .. path end
-    playRadioId(id, name)
+    task.spawn(function()
+        local snd = ensureRadioSound()
+        local attempts = {}
+        local getter = getsynasset or getcustomasset
+        if getter then
+            local ok, a = pcall(getter, path)
+            if ok and a and a ~= "" then
+                table.insert(attempts, { id = a, label = "getsynasset" })
+            end
+        end
+        table.insert(attempts, { id = "rbxassetfile://" .. path, label = "rbxassetfile (папка)" })
+        if readfile and writefile then
+            local base = path:match("([^/\\]+)$") or path
+            local okR, data = pcall(readfile, path)
+            if okR and data then
+                local okW = pcall(writefile, base, data)
+                if okW then
+                    table.insert(attempts, { id = "rbxassetfile://" .. base, label = "rbxassetfile (корень workspace)" })
+                end
+            end
+        end
+        table.insert(attempts, { id = "rbxassetfile://" .. tostring(path):gsub("/", "\\"), label = "rbxassetfile (обратные слэши)" })
+        for _, att in ipairs(attempts) do
+            snd.SoundId = att.id
+            snd.Volume = Radio.Volume
+            snd.Looped = true
+            pcall(function() snd:Play() end)
+            task.wait(0.6)
+            local loaded = false
+            pcall(function() loaded = snd.IsLoaded == true end)
+            if loaded then
+                Radio.Track = name
+                Radio.Playing = true
+                radioStatus("Играет: " .. tostring(name) .. " (" .. att.label .. ")")
+                return
+            end
+        end
+        Radio.Playing = false
+        radioStatus("Не удалось загрузить файл " .. tostring(name) .. ": экзекьютер не отдаёт getsynasset и не видит локальный файл как ассет. Попробуйте rbxassetid или другой экзекьютер (Xeno/Delta обычно умеют).")
+    end)
 end
-
 local function playUserInput(text)
     text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if text == "" then
@@ -2728,17 +3484,20 @@ end
 radioStatusLabel = radioTab:AddLabel({ Name = "Радио", Height = 54,
     Text = "MP3-файлы берутся из папки Music. Можно указать rbxassetid (число) — прямые ссылки Roblox не поддерживает." })
 
-musicDropdown = radioTab:AddDropdown({ Name = "Трек из Music", Options = {}, Default = nil,
-    Callback = function(v) radioTrackName = v end })
+musicList = radioTab:AddList({ Name = "Треки из Music", Height = 150, Items = {},
+    Callback = function(path, item)
+        radioTrackPath = path
+        radioTrackName = item and item.Title or path
+        playLocalFile(path, radioTrackName)
+    end })
 
 radioTab:AddButton({ Name = "Обновить Music", ButtonText = "Обновить", Callback = refreshMusicList })
 
 radioTab:AddButton({ Name = "Играть выбранный трек", ButtonText = "Играть", Callback = function()
-    local path = radioTrackName and musicFilesByName[radioTrackName]
-    if path then
-        playLocalFile(path, radioTrackName)
+    if radioTrackPath then
+        playLocalFile(radioTrackPath, radioTrackName)
     else
-        radioStatus("Сначала нажмите «Обновить Music» и выберите трек в списке.")
+        radioStatus("Сначала нажмите «Обновить Music» и кликните трек в списке.")
     end
 end })
 
@@ -2789,3 +3548,7 @@ refreshPlayers()
 refreshBuildList()
 refreshMusicList()
 buildStatus("Готово. Положите .Build файлы в папку builds/ и нажмите «Обновить список файлов».")
+_G.NebulaBABFT = {
+    BuildEng = BuildEng, Farm = Farm,
+    ApplyTransforms = applyTransforms, ParseBuildFile = parseBuildFile,
+}
