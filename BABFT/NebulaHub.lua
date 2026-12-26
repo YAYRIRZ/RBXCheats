@@ -1380,21 +1380,31 @@ end
 local function equipTool(name)
     local t = findTool(name)
     if not t then return nil end
-    local char = LP.Character
+    local char = LP and LP.Character
     if not char or t.Parent == char then return t end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then pcall(function() hum:UnequipTools() end) end
+    local function hum()
+        return char:FindFirstChildOfClass("Humanoid")
+    end
+    local h = hum()
+    if h then pcall(function() h:UnequipTools() end) end
     task.wait(0.15)
-    if hum then pcall(function() hum:EquipTool(t) end) end
+    if h then pcall(function() h:EquipTool(t) end) end
     task.wait(0.3)
     if t.Parent ~= char then
         pcall(function() t.Parent = char end)
         task.wait(0.2)
     end
     if t.Parent ~= char then
-        local hum2 = char:FindFirstChildOfClass("Humanoid")
-        if hum2 then pcall(function() hum2:EquipTool(t) end) end
+        local h2 = hum()
+        if h2 then pcall(function() h2:EquipTool(t) end) end
         task.wait(0.25)
+    end
+    if t.Parent ~= char then
+        pcall(function() t.Parent = char end)
+        task.wait(0.2)
+        local h3 = hum()
+        if h3 then pcall(function() h3:EquipTool(t) end) end
+        task.wait(0.2)
     end
     return t
 end
@@ -1955,28 +1965,115 @@ local function refreshGhostSoon()
     if BuildEng.Info and not BuildEng.Running then showGhost() end
 end
 
+local function fullName(inst)
+    local parts, cur = {}, inst
+    local guard = 0
+    while cur and cur ~= WS and guard < 12 do
+        guard = guard + 1
+        table.insert(parts, 1, tostring(cur.Name))
+        local par = nil
+        pcall(function() par = cur.Parent end)
+        cur = par
+    end
+    return table.concat(parts, ".")
+end
+
+local function modelPP(m)
+    if not m then return nil end
+    local pp = nil
+    pcall(function() pp = m.PrimaryPart end)
+    if not pp then pcall(function() pp = m:FindFirstChild("PPart") end) end
+    return pp
+end
+
+local function blocksSubtreeModels()
+    local out = {}
+    local rootB = blocksRoot()
+    if rootB then
+        for _, folder in ipairs(rootB:GetChildren()) do
+            if folder:IsA("Model") then
+                table.insert(out, folder)
+            else
+                for _, ch in ipairs(folder:GetChildren()) do
+                    if ch:IsA("Model") then table.insert(out, ch) end
+                end
+            end
+        end
+    end
+    if #out == 0 then
+        local mine = myBlocksFolder()
+        if mine then
+            for _, ch in ipairs(mine:GetChildren()) do
+                if ch:IsA("Model") then table.insert(out, ch) end
+            end
+        end
+    end
+    return out
+end
+
+local function snapshotBlockModels()
+    local snap = {}
+    for _, m in ipairs(blocksSubtreeModels()) do snap[m] = true end
+    return snap
+end
+
+local function findNewBlockModel(snap, kind, nearPos)
+    local best, bestKind, bestDist = nil, false, nil
+    for _, m in ipairs(blocksSubtreeModels()) do
+        if not snap[m] then
+            local pp = modelPP(m)
+            local dist = 1e9
+            if pp and nearPos then
+                local okd, d = pcall(function() return (pp.Position - nearPos).Magnitude end)
+                if okd and type(d) == "number" then dist = d end
+            end
+            local kindMatch = (m.Name == kind)
+            if not best
+                or (kindMatch and not bestKind)
+                or (kindMatch == bestKind and dist < (bestDist or 1e9)) then
+                best, bestKind, bestDist = m, kindMatch, dist
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function invokeLogged(tag, fn)
+    local ok, a, b, c = pcall(fn)
+    if tag then
+        print(string.format("[BABFT] %s -> ok=%s ret=%s/%s/%s", tag, tostring(ok), tostring(a), tostring(b), tostring(c)))
+    end
+    return ok, a, b, c
+end
+
+local function guiBool(path, fallback)
+    local ok, v = pcall(function()
+        local cur = LP and LP.PlayerGui
+        for _, seg in ipairs(path) do
+            if cur == nil then return nil end
+            cur = cur[seg]
+        end
+        return cur and cur.Value
+    end)
+    if ok and type(v) == "boolean" then return v end
+    return fallback
+end
+local function guiAnchorValue()
+    return guiBool({ "BuildGui", "InventoryFrame", "MoreFrame", "AnchorBlock", "Anchor" }, true)
+end
+local function guiMakeBindsValue()
+    return guiBool({ "BuildGui", "InventoryFrame", "MoreFrame", "MakeBinds", "MakeBinds" }, false)
+end
+
 local Index = { claimed = {}, byKind = {} }
 local function indexAdd(m)
-    local pp = m:IsA("Model") and (m.PrimaryPart or m:FindFirstChild("PPart"))
-    if not pp then
-        for _ = 1, 20 do
-            task.wait(0.1)
-            pp = m.PrimaryPart or m:FindFirstChild("PPart")
-            if pp then break end
-            if not m.Parent then return end
-        end
-    end
-    if not pp then return end
+    local pp = modelPP(m)
     Index.byKind[m.Name] = Index.byKind[m.Name] or {}
-    table.insert(Index.byKind[m.Name], { m = m, pos = pp.Position })
+    table.insert(Index.byKind[m.Name], { m = m, pos = pp and pp.Position or nil })
 end
-local function indexReset(root)
+local function indexReset()
     Index.claimed, Index.byKind = {}, {}
-    if root then
-        for _, m in ipairs(root:GetChildren()) do
-            if m:IsA("Model") then indexAdd(m) end
-        end
-    end
+    for _, m in ipairs(blocksSubtreeModels()) do indexAdd(m) end
 end
 local function indexFind(kind, wpos, tol)
     local arr = Index.byKind[kind]
@@ -1984,8 +2081,12 @@ local function indexFind(kind, wpos, tol)
     local best, bestD = nil, tol or 1.5
     for _, e in ipairs(arr) do
         if not Index.claimed[e.m] and e.m.Parent then
-            local d = (e.pos - wpos).Magnitude
-            if d < bestD then best, bestD = e, d end
+            local pp = modelPP(e.m)
+            if pp then
+                e.pos = pp.Position
+                local d = (pp.Position - wpos).Magnitude
+                if d < bestD then best, bestD = e, d end
+            end
         end
     end
     if best then Index.claimed[best.m] = true return best.m end
@@ -1993,15 +2094,35 @@ local function indexFind(kind, wpos, tol)
 end
 
 local function claimRefresh(job, tol)
-    local root = myBlocksFolder()
-    indexReset(root)
+    indexReset()
     for _, j in ipairs(job.items) do
         if j.model then Index.claimed[j.model] = true end
     end
-    for _, passTol in ipairs({ tol or 2.5, 4.5, 7 }) do
+    for _, passTol in ipairs({ tol or 2.5, 4.5, 7, 10 }) do
         for _, j in ipairs(job.items) do
             if not j.model and j.wpos then
                 j.model = indexFind(j.kind, j.wpos, passTol)
+            end
+        end
+    end
+end
+
+-- запасной захват: модели, появившиеся после снимка, по порядку появления
+local function claimByArrival(job, snap)
+    if not snap then return end
+    local byKind = {}
+    for _, m in ipairs(blocksSubtreeModels()) do
+        if not snap[m] and not Index.claimed[m] then
+            byKind[m.Name] = byKind[m.Name] or {}
+            table.insert(byKind[m.Name], m)
+        end
+    end
+    for _, j in ipairs(job.items) do
+        if not j.model then
+            local arr = byKind[j.kind]
+            if arr and #arr > 0 then
+                j.model = table.remove(arr, 1)
+                Index.claimed[j.model] = true
             end
         end
     end
@@ -2053,15 +2174,12 @@ local function dupeOnce(kind)
     if not rf then return false end
     local spot = zone.CFrame * CFrame.new(0, 60, 0)
     local before = bodVal(kind)
-    local snap = {}
-    for _, m in ipairs(root:GetChildren()) do snap[m] = true end
+    local snap = snapshotBlockModels()
     local d = LP and LP.Data and LP.Data:FindFirstChild(kind)
     pcall(function() rf:InvokeServer(kind, d and d.Value or 1, nil, nil, true, spot, false, false) end)
     local model, t0 = nil, os.clock()
     while os.clock() - t0 < 3 and not model and not BuildEng.Stop do
-        for _, m in ipairs(root:GetChildren()) do
-            if not snap[m] and m.Name == kind then model = m break end
-        end
+        model = findNewBlockModel(snap, kind, spot.Position)
         if not model then task.wait(0.1) end
     end
     if not model then return false end
@@ -2108,15 +2226,19 @@ end
 
 local function stagePlace(job)
     local root = myBlocksFolder()
-    if not root then buildStatus("Нет папки Blocks/" .. (LP and LP.Name or "?")) return false end
+    if not root and not blocksRoot() then buildStatus("Нет папки Blocks в workspace") return false end
     ensureInfStock(job)
     if BuildEng.Stop then return false end
-    indexReset(root)
-    local conn = root.ChildAdded:Connect(function(m)
-        task.spawn(function()
-            if m:IsA("Model") then indexAdd(m) end
+    indexReset()
+    job.snapBefore = snapshotBlockModels()
+    local conn = nil
+    if root then
+        conn = root.ChildAdded:Connect(function(m)
+            task.spawn(function()
+                if m:IsA("Model") then indexAdd(m) end
+            end)
         end)
-    end)
+    end
     local todo = {}
     for _, j in ipairs(job.items) do
         local m = j.wpos and indexFind(j.kind, j.wpos, 1.0)
@@ -2129,16 +2251,23 @@ local function stagePlace(job)
         buildStatus("Нет BuildingTool в инвентаре")
         return false
     end
+    local anchoredArg = guiAnchorValue()
+    local bindsArg = guiMakeBindsValue()
     local total = #todo
     local done = 0
+    local errCount, firstErr = 0, nil
     buildStatus(string.format("Стройка: размещение… 0/%d (уже стоит: %d)", total, #job.items - total))
     runPool(concForSpeed(BuildEng.Speed), total, function(i)
         local j = todo[i]
         if j and j.wcf then
             local d = LP and LP.Data and LP.Data:FindFirstChild(j.kind)
-            pcall(function()
-                rf:InvokeServer(j.kind, d and d.Value or 1, nil, nil, true, j.wcf, false, false)
+            local okI, r1, r2 = pcall(function()
+                return rf:InvokeServer(j.kind, d and d.Value or 1, nil, nil, anchoredArg, j.wcf, false, bindsArg)
             end)
+            if not okI then
+                errCount = errCount + 1
+                if not firstErr then firstErr = tostring(r1) .. " / " .. tostring(r2) end
+            end
         end
         done = done + 1
         if done % 25 == 0 or done == total then
@@ -2146,8 +2275,9 @@ local function stagePlace(job)
         end
     end)
     local t0 = os.clock()
-    while os.clock() - t0 < 6 and not BuildEng.Stop do
+    while os.clock() - t0 < 12 and not BuildEng.Stop do
         claimRefresh(job, 2.5)
+        claimByArrival(job, job.snapBefore)
         local missing = false
         for _, j in ipairs(job.items) do
             if not j.model then missing = true break end
@@ -2158,19 +2288,21 @@ local function stagePlace(job)
     if conn then conn:Disconnect() end
     local placed = 0
     for _, j in ipairs(job.items) do if j.model then placed = placed + 1 end end
-    print(string.format("[BABFT] claimed %d/%d models", placed, #job.items))
+    print(string.format("[BABFT] claimed %d/%d models, placeErrors=%d %s", placed, #job.items, errCount, firstErr and ("first: " .. firstErr) or ""))
     return placed
 end
 
 local function stageScale(job)
     local st = findTool("ScalingTool")
     local rf = st and st:FindFirstChild("RF")
-    if not rf then return 0 end
+    if not rf then print("[BABFT] scale: нет ScalingTool.RF") return 0 end
     equipTool("ScalingTool")
     local totalFixed = 0
+    local errCount = 0
     for round = 1, 3 do
         if BuildEng.Stop then break end
         claimRefresh(job)
+        claimByArrival(job, job.snapBefore)
         local todo = {}
         for _, j in ipairs(job.items) do
             if j.model and j.model.Parent and j.model.PrimaryPart and isResizable(j.kind) then
@@ -2190,7 +2322,13 @@ local function stageScale(job)
             if round >= 2 and j.model and j.model.PrimaryPart then
                 cfArg = j.model.PrimaryPart.CFrame
             end
-            pcall(function() rf:InvokeServer(j.model, j.it.size, cfArg) end)
+            local okI, r1, r2 = pcall(function() return rf:InvokeServer(j.model, j.it.size, cfArg) end)
+            if not okI or r1 == false then
+                errCount = errCount + 1
+                if errCount <= 2 then
+                    print(string.format("[BABFT] scale invoke fail: ok=%s ret=%s err=%s", tostring(okI), tostring(r1), tostring(okI and r2 or r1)))
+                end
+            end
             done = done + 1
             if done % 50 == 0 or done == #todo then
                 buildStatus(string.format("Стройка: размеры… %d/%d", done, #todo))
@@ -2199,18 +2337,31 @@ local function stageScale(job)
         totalFixed = totalFixed + #todo
         task.wait(0.4)
     end
+    local remaining = 0
+    for _, j in ipairs(job.items) do
+        if j.model and j.model.PrimaryPart and isResizable(j.kind) then
+            local cur = j.model.PrimaryPart.Size
+            local want = j.it.size
+            if math.abs(cur.X - want.X) > 0.02 or math.abs(cur.Y - want.Y) > 0.02 or math.abs(cur.Z - want.Z) > 0.02 then
+                remaining = remaining + 1
+            end
+        end
+    end
+    print(string.format("[BABFT] scale attempts=%d errors=%d remaining=%d", totalFixed, errCount, remaining))
     return totalFixed
 end
 
 local function stagePaint(job)
     local pt = findTool("PaintingTool")
     local rf = pt and pt:FindFirstChild("RF")
-    if not rf then return 0 end
+    if not rf then print("[BABFT] paint: нет PaintingTool.RF") return 0 end
     equipTool("PaintingTool")
     local totalFixed = 0
+    local errCount = 0
     for round = 1, 3 do
         if BuildEng.Stop then break end
         claimRefresh(job)
+        claimByArrival(job, job.snapBefore)
         local list = {}
         for _, j in ipairs(job.items) do
             local m = j.model
@@ -2228,7 +2379,13 @@ local function stagePaint(job)
         while i <= total and not BuildEng.Stop do
             local chunk = {}
             for k = i, math.min(i + 99, total) do table.insert(chunk, list[k]) end
-            pcall(function() rf:InvokeServer(chunk) end)
+            local okI, r1 = pcall(function() return rf:InvokeServer(chunk) end)
+            if not okI or r1 == false then
+                errCount = errCount + 1
+                if errCount <= 2 then
+                    print(string.format("[BABFT] paint invoke fail: ok=%s ret=%s", tostring(okI), tostring(r1)))
+                end
+            end
             i = i + 100
             buildStatus(string.format("Стройка: краска… круг %d, %d/%d", round, math.min(i - 1, total), total))
             task.wait()
@@ -2236,6 +2393,18 @@ local function stagePaint(job)
         totalFixed = totalFixed + total
         task.wait(0.4)
     end
+    local remaining = 0
+    for _, j in ipairs(job.items) do
+        local m = j.model
+        if m and m.PrimaryPart then
+            local cur = m.PrimaryPart.Color
+            local want = j.it.color
+            if math.abs(cur.R - want.R) > 0.01 or math.abs(cur.G - want.G) > 0.01 or math.abs(cur.B - want.B) > 0.01 then
+                remaining = remaining + 1
+            end
+        end
+    end
+    print(string.format("[BABFT] paint attempts=%d errors=%d remaining=%d", totalFixed, errCount, remaining))
     return totalFixed
 end
 
@@ -2740,65 +2909,139 @@ local function testBuildTools()
         local lines = { "Диагностика тулзов:" }
         local function dl(t)
             table.insert(lines, t)
+            if #lines > 14 then table.remove(lines, 2) end
             buildStatus(table.concat(lines, "\n"))
             print("[BABFT-DIAG] " .. t)
         end
         local zone = myZone()
         local root = myBlocksFolder()
-        if not zone or not root then dl("нет зоны или папки блоков") return end
+        if not zone then dl("FAIL: нет зоны участка") return end
+        dl("игрок=" .. tostring(LP and LP.Name) .. " зона=" .. tostring(zone.Name))
+        dl("моя папка блоков: " .. (root and fullName(root) or "НЕТ"))
+        local broot = blocksRoot()
+        if broot then
+            local names = {}
+            for _, f in ipairs(broot:GetChildren()) do table.insert(names, tostring(f.Name)) end
+            dl("папки в Blocks: " .. table.concat(names, ", "))
+        else
+            dl("нет workspace.Blocks")
+        end
+        for _, tn in ipairs({ "BuildingTool", "ScalingTool", "PaintingTool", "PropertiesTool", "DeleteTool" }) do
+            local t = findTool(tn)
+            if t then
+                dl(tn .. ": есть, родитель=" .. tostring(t.Parent and t.Parent.Name))
+            else
+                dl(tn .. ": НЕ НАЙДЕН")
+            end
+        end
         local spot = zone.CFrame * CFrame.new(0, 8, 0)
-        local snap = {}
-        for _, m in ipairs(root:GetChildren()) do snap[m] = true end
+        dl(string.format("точка теста: %.1f, %.1f, %.1f", spot.Position.X, spot.Position.Y, spot.Position.Z))
+        local snap = snapshotBlockModels()
+        local wsSnap = {}
+        for _, c in ipairs(WS:GetChildren()) do wsSnap[c] = true end
         local bt = equipTool("BuildingTool")
         local brf = bt and bt:FindFirstChild("RF")
-        if not brf then dl("нет BuildingTool.RF") return end
+        if not brf then dl("FAIL: нет BuildingTool.RF") return end
+        dl("BuildingTool в персонаже: " .. tostring(bt and bt.Parent == LP.Character))
         local d = LP and LP.Data and LP.Data:FindFirstChild("WoodBlock")
-        pcall(function() brf:InvokeServer("WoodBlock", d and d.Value or 1, nil, nil, true, spot, false, false) end)
-        local model, t0 = nil, os.clock()
-        while os.clock() - t0 < 4 and not model do
-            for _, m in ipairs(root:GetChildren()) do if not snap[m] then model = m break end end
-            if not model then task.wait(0.1) end
+        local woodBefore = bodVal("WoodBlock")
+        local okI, r1, r2 = invokeLogged(nil, function()
+            return brf:InvokeServer("WoodBlock", d and d.Value or 1, nil, nil, guiAnchorValue(), spot, false, guiMakeBindsValue())
+        end)
+        dl(string.format("вызов постановки: ok=%s ret=%s/%s", tostring(okI), tostring(r1), tostring(r2)))
+        local model = nil
+        if typeof(r1) == "Instance" and r1:IsA("Model") then model = r1 end
+        local t0 = os.clock()
+        while os.clock() - t0 < 12 and not model do
+            model = findNewBlockModel(snap, "WoodBlock", spot.Position)
+            if not model then task.wait(0.25) end
         end
-        if not model then dl("постановка: FAIL (блок не появился)") return end
-        dl("постановка: OK")
-        indexReset(root)
-        local found = indexFind("WoodBlock", spot.Position, 2.5)
-        dl(found and "захват модели: OK" or "захват модели: FAIL")
+        if not model then
+            dl("постановка: FAIL — новой модели в workspace.Blocks нет за 12 сек")
+            dl("WoodBlock в инвентаре: " .. woodBefore .. " -> " .. bodVal("WoodBlock"))
+            for _, c in ipairs(WS:GetChildren()) do
+                if not wsSnap[c] and c.Name == "WoodBlock" then
+                    dl("НО: новый WoodBlock появился прямо в workspace: " .. fullName(c))
+                end
+            end
+            dl("пришлите эти строки — по ним видно, что ответил сервер")
+            return
+        end
+        local pp0 = modelPP(model)
+        dl("постановка: OK найдена: " .. fullName(model))
+        dl(string.format("позиция: %.1f, %.1f, %.1f размер: %s", pp0 and pp0.Position.X or -1, pp0 and pp0.Position.Y or -1, pp0 and pp0.Position.Z or -1, pp0 and tostring(pp0.Size) or "?"))
+        indexReset()
+        local claimed = indexFind("WoodBlock", spot.Position, 10)
+        dl(claimed and "захват по позиции: OK" or "захват по позиции: FAIL (но модель найдена по снимку)")
+        -- Scaling
         local st = equipTool("ScalingTool")
         local srf = st and st:FindFirstChild("RF")
         local scaleOk = false
         if srf then
-            for _ = 1, 2 do
-                pcall(function() srf:InvokeServer(model, Vector3.new(6, 3, 3), spot) end)
-                task.wait(0.4)
-                if model.PrimaryPart and math.abs(model.PrimaryPart.Size.X - 6) < 0.05 then scaleOk = true break end
+            local function tryScale(arg, label)
+                local pp = modelPP(model)
+                local cf = pp and pp.CFrame or spot
+                local okS, sr1, sr2 = invokeLogged(nil, function() return srf:InvokeServer(arg, Vector3.new(6, 3, 3), cf) end)
+                task.wait(0.6)
+                local pp2 = modelPP(model)
+                local good = pp2 and math.abs(pp2.Size.X - 6) < 0.05
+                dl(string.format("scaling(%s): ok=%s ret=%s/%s размерOK=%s", label, tostring(okS), tostring(sr1), tostring(sr2), tostring(good)))
+                return good
             end
+            scaleOk = tryScale(model, "модель")
+            if not scaleOk then
+                local pp = modelPP(model)
+                if pp then scaleOk = tryScale(pp, "part") end
+            end
+        else
+            dl("scaling: нет ScalingTool.RF")
         end
         dl(scaleOk and "размер: OK" or "размер: FAIL (ScalingTool)")
+        -- Painting
         local pt = equipTool("PaintingTool")
         local prf = pt and pt:FindFirstChild("RF")
         local paintOk = false
         if prf then
             local red = Color3.fromRGB(255, 0, 0)
-            for _ = 1, 2 do
-                pcall(function() prf:InvokeServer({ { model, red } }) end)
-                task.wait(0.4)
-                local c = model.PrimaryPart and model.PrimaryPart.Color
-                if c and c.R > 0.9 and c.G < 0.1 then paintOk = true break end
+            local function tryPaint(arg, label)
+                local okP, pr1 = invokeLogged(nil, function() return prf:InvokeServer({ { arg, red } }) end)
+                task.wait(0.6)
+                local pp = modelPP(model)
+                local c = pp and pp.Color
+                local good = c and c.R > 0.9 and c.G < 0.1
+                dl(string.format("painting(%s): ok=%s ret=%s краскаOK=%s", label, tostring(okP), tostring(pr1), tostring(good)))
+                return good
             end
+            paintOk = tryPaint(model, "модель")
+            if not paintOk then
+                local pp = modelPP(model)
+                if pp then paintOk = tryPaint(pp, "part") end
+            end
+        else
+            dl("painting: нет PaintingTool.RF")
         end
         dl(paintOk and "краска: OK" or "краска: FAIL (PaintingTool)")
+        -- Properties transparency
         local prt = equipTool("PropertiesTool")
         local trf = prt and prt:FindFirstChild("SetPropertieRF")
-        if trf then pcall(function() trf:InvokeServer("Transparency", { model }, "50") end) end
-        task.wait(0.4)
-        local tr = 0
-        pcall(function() tr = tonumber(model:GetAttribute("Transparency")) or 0 end)
-        dl(math.abs(tr - 0.5) < 0.01 and "прозрачность: OK" or "прозрачность: FAIL (PropertiesTool)")
+        if trf then
+            local okT, tr1 = invokeLogged(nil, function() return trf:InvokeServer("Transparency", { model }, "50") end)
+            task.wait(0.6)
+            local tr = 0
+            pcall(function() tr = tonumber(model:GetAttribute("Transparency")) or 0 end)
+            local pp = modelPP(model)
+            dl(string.format("прозрачность: вызов ok=%s ret=%s атрибут=%s partTransparency=%s", tostring(okT), tostring(tr1), tostring(tr), tostring(pp and pp.Transparency)))
+        else
+            dl("прозрачность: нет PropertiesTool.SetPropertieRF")
+        end
         local dt = equipTool("DeleteTool")
         local drf = dt and dt:FindFirstChild("RF")
-        if drf then pcall(function() drf:InvokeServer(model) end) end
-        dl("тестовый блок удалён")
+        if drf then
+            invokeLogged("delete", function() return drf:InvokeServer(model) end)
+        end
+        task.wait(0.8)
+        dl(model.Parent == nil and "тестовый блок удалён" or "тестовый блок НЕ удалился (остался на участке)")
+        dl("готово. Если выше есть FAIL — пришлите все строки [BABFT-DIAG]")
     end)
 end
 
