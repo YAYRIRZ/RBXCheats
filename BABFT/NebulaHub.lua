@@ -1371,9 +1371,13 @@ end
 
 local function findTool(name)
     if not LP then return nil end
-    local bp = LP.Backpack or LP:FindFirstChild("Backpack")
-    local t = bp and bp:FindFirstChild(name)
-    if not t and LP.Character then t = LP.Character:FindFirstChild(name) end
+    -- The equipped tool is the active one. Prefer it over a stale Backpack
+    -- clone, then fall back to Backpack just like the autobuilder does.
+    local t = LP.Character and LP.Character:FindFirstChild(name)
+    if not t then
+        local bp = LP.Backpack or LP:FindFirstChild("Backpack")
+        t = bp and bp:FindFirstChild(name)
+    end
     return t
 end
 
@@ -1435,7 +1439,7 @@ local miscTab    = NebWindow:CreateTab("Misc", "Тема, остров и выг
 -- состояние фарма + остров/статистика (цикл 1 сек)
 ----------------------------------------------------------------------
 local Farm = {
-    Enabled = false, Goal = 2000000, StageTime = 6,
+    Enabled = false, Goal = 2000000, StageTime = 2.3, Fails = 0,
     StartGold = 0, StartTime = 0, Runs = 0,
     LastGain = 0, BestGain = 0, Rate = 0, -- золота в секунду (EMA)
     Stage = "—", Running = false,
@@ -1460,10 +1464,10 @@ task.spawn(function()
                     fmtNum(gained), fmtNum(Farm.Goal), farmEtaText()))
                 if farmStatsLabel then
                     farmStatsLabel:SetText(string.format(
-                        "Gold: %s (+%s за сессию фарма)\nЦель: %s · осталось: %s · ETA: %s\nЗабегов: %d · последний: +%s · лучший: +%s\nСтадия сейчас: %s",
+                        "Gold: %s (+%s за сессию фарма)\nЦель: %s · осталось: %s · ETA: %s\nЗабегов: %d · последний: +%s · лучший: +%s · срывов: %d\nСтадия сейчас: %s",
                         fmtNum(curGold()), fmtNum(gained), fmtNum(Farm.Goal),
                         fmtNum(math.max(0, Farm.Goal - curGold())), farmEtaText(),
-                        Farm.Runs, fmtNum(Farm.LastGain), fmtNum(Farm.BestGain), Farm.Stage))
+                        Farm.Runs, fmtNum(Farm.LastGain), fmtNum(Farm.BestGain), Farm.Fails or 0, Farm.Stage))
                 end
             else
                 local ping = 0
@@ -3329,6 +3333,67 @@ local function teleportCharTo(cf)
     return true
 end
 
+-- платформа под ногами на время ожидания стадии: без неё персонаж падает с DarknessPart в воду
+local farmPlatform = nil
+local function ensureFarmPlatform()
+    if farmPlatform and farmPlatform.Parent then return farmPlatform end
+    local p = Instance.new("Part")
+    p.Name = "NebulaFarmPlatform"
+    p.Size = Vector3.new(24, 1, 24)
+    p.Anchored = true
+    p.CanCollide = true
+    p.CanQuery = false
+    p.Transparency = 1
+    p.Material = Enum.Material.SmoothPlastic
+    p.Parent = WS
+    farmPlatform = p
+    return p
+end
+local function destroyFarmPlatform()
+    if farmPlatform then
+        pcall(function() farmPlatform:Destroy() end)
+        farmPlatform = nil
+    end
+end
+
+-- мгновенный телепорт (не твин по прямой через воду) + платформа под ногами + сброс скорости
+local function farmTeleportTo(cf)
+    local hrp = getHRP()
+    if not hrp or not cf then return false end
+    local ok = pcall(function()
+        hrp.CFrame = cf
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+    if not ok then return false end
+    local plat = ensureFarmPlatform()
+    pcall(function()
+        plat.CFrame = CFrame.new(hrp.Position - Vector3.new(0, 4, 0))
+    end)
+    return true
+end
+
+local function farmWait(sec)
+    local t0 = os.clock()
+    while Farm.Enabled do
+        local left = sec - (os.clock() - t0)
+        if left <= 0 then break end
+        task.wait(math.min(0.1, left))
+    end
+    return Farm.Enabled
+end
+
+local function waitCharacterAlive(timeout)
+    local t0 = os.clock()
+    while Farm.Enabled and os.clock() - t0 < (timeout or 20) do
+        local hrp = getHRP()
+        local hum = getHumanoid()
+        if hrp and hum and hum.Health > 0 then return true end
+        task.wait(0.2)
+    end
+    return false
+end
+
 local darknessSaved = {}
 local function setDarknessOff(off)
     local normal = stagesNormal()
@@ -3388,58 +3453,1277 @@ local function setFpsBoost(on)
     end
 end
 
-local function farmLoop()
+local function farmChest()
+    local normal = stagesNormal()
+    local endPart = normal and normal:FindFirstChild("TheEnd")
+    local chest = endPart and endPart:FindFirstChild("GoldenChest")
+    local trigger = chest and chest:FindFirstChild("Trigger") or chest
+    if not trigger then return false end
+    local beforeChar = LP and LP.Character
+    local goldBefore = curGold()
+    local t0 = os.clock()
+    local attempts = 0
+    while Farm.Enabled and os.clock() - t0 < 8 do
+        if LP and LP.Character ~= beforeChar then return true end
+        if farmTeleportTo(trigger.CFrame) then
+            attempts = attempts + 1
+        end
+        task.wait(0.1)
+        if LP and LP.Character ~= beforeChar then return true end
+        if curGold() > goldBefore then return true end
+        if attempts >= 5 then
+            local dayChanged = false
+            pcall(function() dayChanged = Lighting.ClockTime ~= 14 end)
+            if dayChanged then return true end
+        end
+    end
+    if attempts >= 5 and Farm.Enabled then
+        local hrp = getHRP()
+        if hrp then
+            pcall(function()
+                if firetouchinterest then firetouchinterest(hrp, trigger, 0) end
+            end)
+        end
+        task.wait(0.8)
+    end
+    return (LP and LP.Character ~= beforeChar) or curGold() > goldBefore
+end
+
+function Farm.ClaimStageGold(stage)
+    -- Asu-like заявка золота: server сам решает, сколько начислить за стену.
+    local remote = WS:FindFirstChild("ClaimRiverResultsGold")
+    if not remote then
+        local ok, found = pcall(function()
+            return WS:WaitForChild("ClaimRiverResultsGold", 2)
+        end)
+        remote = ok and found or nil
+    end
+    if not remote then
+        print("[BABFT] farm claim stage " .. tostring(stage) .. ": ClaimRiverResultsGold not found")
+        return false
+    end
+    local before = curGold()
+    print("[BABFT] farm claim stage " .. tostring(stage) .. " remote=" .. fullName(remote))
+    local ok, r1, r2, r3 = pcall(function() return remote:FireServer() end)
+    print(string.format("[BABFT] farm claim stage %s call ok=%s ret=%s/%s/%s",
+        tostring(stage), tostring(ok), tostring(r1), tostring(r2), tostring(r3)))
+    if not ok then
+        print("[BABFT] farm claim stage " .. tostring(stage) .. " error: " .. tostring(r1))
+        return false
+    end
+    local t0 = os.clock()
+    while curGold() <= before and os.clock() - t0 < 1 do
+        task.wait(0.05)
+    end
+    local gain = math.max(0, curGold() - before)
+    print(string.format("[BABFT] farm claim stage %s: gold +%d", tostring(stage), gain))
+    return gain > 0
+end
+
+function Farm.Loop()
     if Farm.Running then return end
     Farm.Running = true
     Farm.StartGold = curGold()
     Farm.StartTime = os.clock()
     while Farm.Enabled do
         local runStart = os.clock()
-        local goldBefore = curGold()
-        local okRun = true
-        for i = 1, 10 do
-            if not Farm.Enabled then okRun = false break end
-            Farm.Stage = "Стадия " .. i
-            local normal = stagesNormal()
-            local st = normal and normal:FindFirstChild("CaveStage" .. i)
-            local dp = st and st:FindFirstChild("DarknessPart")
-            if dp then teleportCharTo(dp.CFrame * CFrame.new(0, 3, 0)) end
-            task.wait(Farm.StageTime)
-        end
-        if okRun and Farm.Enabled then
-            Farm.Stage = "Финальный сундук"
-            local normal = stagesNormal()
-            local endPart = normal and normal:FindFirstChild("TheEnd")
-            local chest = endPart and endPart:FindFirstChild("GoldenChest")
-            if chest then teleportCharTo(chest.CFrame * CFrame.new(0, 4, 0)) end
-            task.wait(1.5)
-        end
-        if Farm.Enabled then
-            local gain = math.max(0, curGold() - goldBefore)
-            local dt = math.max(1, os.clock() - runStart)
-            Farm.Runs = Farm.Runs + 1
-            Farm.LastGain = gain
-            if gain > Farm.BestGain then Farm.BestGain = gain end
-            local rateNow = gain / dt
-            if Farm.Rate <= 0 then Farm.Rate = rateNow
-            else Farm.Rate = Farm.Rate * 0.65 + rateNow * 0.35 end
-            if curGold() >= Farm.Goal then
-                Farm.Enabled = false
-                Farm.Stage = "Цель достигнута"
-                if farmToggle and farmToggle.SetValue then
-                    task.spawn(function() farmToggle:SetValue(false) end)
+        local runGoldBefore = curGold()
+        local okRun, errRun = pcall(function()
+            for i = 1, 10 do
+                if not Farm.Enabled then return end
+                Farm.Stage = "Стадия " .. i .. " /10"
+                local normal = stagesNormal()
+                local st = normal and normal:FindFirstChild("CaveStage" .. i)
+                local dp = st and st:FindFirstChild("DarknessPart")
+                if not dp then error("нет DarknessPart стадии " .. i) end
+                if not farmTeleportTo(dp.CFrame) then error("не удалось телепортироваться к стадии " .. i) end
+                -- Asu ждёт загрузку стены перед заявкой ClaimRiverResultsGold.
+                farmWait(math.max(1.5, Farm.StageTime))
+                if not Farm.Enabled then return end
+                Farm.ClaimStageGold(i)
+            end
+            if not Farm.Enabled then return end
+            Farm.Stage = "Сундук"
+            farmChest()
+            Farm.ClaimStageGold("chest")
+            Farm.Stage = "Возврат к участку"
+            local beforeChar = LP and LP.Character
+            local t0 = os.clock()
+            while Farm.Enabled and LP and LP.Character == beforeChar and os.clock() - t0 < 10 do
+                task.wait(0.2)
+            end
+            if Farm.Enabled then
+                if LP and LP.Character ~= beforeChar then
+                    waitCharacterAlive(20)
+                else
+                    -- Если игра не телепортировала после сундука — возвращаемся сами,
+                    -- не останавливаем цикл и не убиваем персонажа за стадию.
+                    local zone = myZone()
+                    if zone then farmTeleportTo(zone.CFrame * CFrame.new(0, 5, 0)) end
+                    farmWait(1)
                 end
             end
+        end)
+        if not okRun then
+            Farm.Fails = (Farm.Fails or 0) + 1
+            print("[BABFT] farm run error: " .. tostring(errRun) .. " (fails=" .. tostring(Farm.Fails) .. ")")
+            if Farm.Enabled then
+                waitCharacterAlive(15)
+                farmWait(2)
+            end
+        elseif Farm.Enabled then
+            local totalGain = math.max(0, curGold() - runGoldBefore)
+            if totalGain > 0 then
+                local dt = math.max(1, os.clock() - runStart)
+                Farm.Runs = Farm.Runs + 1
+                Farm.LastGain = totalGain
+                if totalGain > Farm.BestGain then Farm.BestGain = totalGain end
+                local rateNow = totalGain / dt
+                if Farm.Rate <= 0 then Farm.Rate = rateNow
+                else Farm.Rate = Farm.Rate * 0.65 + rateNow * 0.35 end
+                print(string.format("[BABFT] farm cycle #%d done: gain=%d gold=%d", Farm.Runs, totalGain, curGold()))
+                local goalDone = Farm.Goal and Farm.Goal > 0 and Farm.StartGold < Farm.Goal and curGold() >= Farm.Goal
+                if goalDone then
+                    Farm.Enabled = false
+                    Farm.Stage = "Цель достигнута"
+                    if farmToggle and farmToggle.SetValue then
+                        task.spawn(function() farmToggle:SetValue(false) end)
+                    end
+                end
+            else
+                Farm.Fails = (Farm.Fails or 0) + 1
+                print("[BABFT] farm cycle gain=0 (fails=" .. tostring(Farm.Fails) .. ")")
+                waitCharacterAlive(15)
+                farmWait(2)
+            end
+            Farm.Stage = "Пауза"
+            farmWait(1)
         end
-        if Farm.Enabled then task.wait(1) end
     end
+    destroyFarmPlatform()
     Farm.Stage = "—"
     Farm.Running = false
 end
 
+----------------------------------------------------------------------
+-- КООП-ФАРМ: Cake-стул за пользователем + полёт к другому игроку и зигзаг
+----------------------------------------------------------------------
+local Coop = { Enabled = false, Running = false, Runs = 0, LastError = nil, Status = "выкл", Contraption = nil, HomeCF = nil, TargetName = "", StatusLabel = nil, SetFly = nil, FlyTarget = nil, FlyTargetPlayer = nil, FlyTargetSeat = nil, Braking = false, MotionBlocked = false, Zigzag = false, ZigzagBase = nil, ZigzagIndex = 0, FlightSpeed = 140, ApproachTimeoutMax = 300, LastApproachReason = nil, LastApproachDistance = 0, StopReason = nil, PropertyToggled = {}, WatchedModels = {} }
+
+function Coop.SetStatus(t)
+    Coop.Status = t
+    if Coop.StatusLabel then Coop.StatusLabel:SetText("Кооп: " .. t) end
+end
+
+function Coop.Wait(sec)
+    local t0 = os.clock()
+    while Coop.Enabled do
+        local left = sec - (os.clock() - t0)
+        if left <= 0 then break end
+        task.wait(math.min(0.1, left))
+    end
+    return Coop.Enabled
+end
+
+function Coop.WaitAlive(timeout)
+    local t0 = os.clock()
+    while Coop.Enabled and os.clock() - t0 < (timeout or 20) do
+        local hrp = getHRP()
+        local hum = getHumanoid()
+        if hrp and hum and hum.Health > 0 then return true end
+        task.wait(0.2)
+    end
+    return false
+end
+
+function Coop.FindPlayer(name)
+    if not name or name == "" or not LP then return nil end
+    if name == LP.Name then return LP end
+    local low = tostring(name):lower()
+    for _, p in ipairs(Players:GetChildren()) do
+        if p.Name == name or p.DisplayName == name then return p end
+    end
+    for _, p in ipairs(Players:GetChildren()) do
+        if p.Name:lower() == low or tostring(p.DisplayName):lower() == low then return p end
+    end
+    return nil
+end
+
+function Coop.ChestTrigger()
+    local normal = stagesNormal()
+    local endPart = normal and normal:FindFirstChild("TheEnd")
+    local chest = endPart and endPart:FindFirstChild("GoldenChest")
+    return chest and chest:FindFirstChild("Trigger") or chest
+end
+
+function Coop.PlaceBlock(kind, cf, anchored, noEquip)
+    local bt = noEquip and findTool("BuildingTool") or equipTool("BuildingTool")
+    local rf = bt and bt:FindFirstChild("RF")
+    if not rf then return nil end
+    local snap = snapshotBlockModels()
+    local d = LP and LP.Data and LP.Data:FindFirstChild(kind)
+    local okI = pcall(function()
+        local anchorArg = anchored
+        if anchorArg == nil then anchorArg = guiAnchorValue() end
+        return rf:InvokeServer(kind, d and d.Value or 1, nil, nil, anchorArg, cf, false, guiMakeBindsValue())
+    end)
+    if not okI then return nil end
+    local model, t0 = nil, os.clock()
+    while os.clock() - t0 < 5 and not model and Coop.Enabled do
+        model = findNewBlockModel(snap, kind, cf.Position)
+        if not model then task.wait(0.15) end
+    end
+    return model
+end
+
+function Coop.PlaceSeat(cf, anchored)
+    local model = Coop.PlaceBlock("Seat", cf, anchored)
+    if not model then model = Coop.PlaceBlock("CarSeat", cf, anchored) end
+    if not model then model = Coop.PlaceBlock("Chair", cf, anchored) end
+    if not model then return nil end
+    local part = nil
+    pcall(function()
+        part = model:FindFirstChildWhichIsA("Seat", true)
+        if not part then part = model:FindFirstChildWhichIsA("VehicleSeat", true) end
+    end)
+    if not part then part = modelPP(model) end
+    if not part then return nil end
+    if not part:IsA("Seat") and not part:IsA("VehicleSeat") then return nil end
+    local homeCF = cf
+    pcall(function() homeCF = model:GetPivot() end)
+    return { model = model, part = part, homeCF = homeCF }
+end
+
+function Coop.AirCF(player)
+    local char = player and player.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local zone = myZone()
+    -- BuildingTool rejects placements outside the team zone. Use the zone's
+    -- X/Z even when the player is currently standing on the river.
+    if not zone then return nil end
+    local pos = hrp and hrp.Position or nil
+    local zonePos = nil
+    local okZone, zp = pcall(function() return zone.Position end)
+    if okZone and zp then zonePos = zp end
+    if not zonePos then return nil end
+    local basePos = zonePos
+    local originY = math.max(basePos.Y, pos and pos.Y or basePos.Y) + 300
+    local origin = Vector3.new(basePos.X, originY, basePos.Z)
+    local hit = nil
+    local okRay, ray = pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
+        if char then params:AddToFilter(char) end
+        return WS:Raycast(origin, Vector3.new(0, -500, 0), params)
+    end)
+    if okRay then hit = ray end
+    local groundY = hit and hit.Position.Y or basePos.Y
+    -- Keep the seat airborne for the initial sit/Cake contact, but never use
+    -- the river/player X/Z as its placement origin. No support block is built.
+    local y = math.max(basePos.Y + 45, groundY + 45)
+    local result = CFrame.new(basePos.X, y, basePos.Z)
+    local function vecText(v)
+        return v and string.format("(%.2f, %.2f, %.2f)", v.X, v.Y, v.Z) or "nil"
+    end
+    print(string.format("[BABFT] coop air origin zone=%s player=%s requested=%s groundY=%.2f",
+        vecText(zonePos), vecText(pos), vecText(result.Position), groundY))
+    return result
+end
+
+function Coop.PropertyRF()
+    -- Match the autobuilder: equip the real tool, then use its RF. Do not
+    -- substitute a replicated or StarterGear clone when it is not equipped.
+    local pt = equipTool("PropertiesTool")
+    local rf = pt and pt:FindFirstChild("SetPropertieRF")
+    if rf then
+        print("[BABFT] coop property RF selected: " .. fullName(rf))
+    else
+        print("[BABFT] coop equipped PropertiesTool.SetPropertieRF not found")
+    end
+    return rf
+end
+
+function Coop.PropertyName(model, wanted)
+    -- Use the exact names used by the autobuilder's stageAnchoredPass and
+    -- stagePropsPass. In particular, Anchored is not Anchor. The client module
+    -- require is not reliable in this executor and is not needed for these two
+    -- boolean calls.
+    if wanted == "Anchored" or wanted == "Collision" then return wanted end
+    return wanted
+end
+
+function Coop.ModelPropertyOn(model, property)
+    if not model then return false end
+    local function partOn(part)
+        if not part or not part:IsA("BasePart") then return false end
+        if property == "Anchored" then return part.Anchored end
+        if property == "Collision" then return part.CanCollide end
+        return false
+    end
+    local pp = modelPP(model)
+    if partOn(pp) then return true end
+    for _, d in ipairs(model:GetDescendants()) do
+        if partOn(d) then return true end
+    end
+    return false
+end
+
+function Coop.ServerToggleList(models, property)
+    local list = {}
+    Coop.PropertyToggled = Coop.PropertyToggled or {}
+    for _, m in ipairs(models or {}) do
+        if m and m.Parent then
+            local flags = Coop.PropertyToggled[m]
+            if not flags then
+                flags = {}
+                Coop.PropertyToggled[m] = flags
+            end
+            -- A boolean property is a toggle, never a set-true/set-false call.
+            -- If a previous request was not confirmed, do not toggle it back on.
+            if not flags[property] then table.insert(list, m) end
+        end
+    end
+    if #list == 0 then return true end
+    -- Coop.PropertyRF equips PropertiesTool before selecting its RF, exactly
+    -- like the autobuilder's property stages.
+    local rf = Coop.PropertyRF()
+    if not rf then
+        print("[BABFT] coop property " .. property .. ": SetPropertieRF not found")
+        return false
+    end
+    -- Mark before invoking: even a timeout must not cause a second toggle later.
+    for _, m in ipairs(list) do Coop.PropertyToggled[m][property] = true end
+    -- PropertiesLS uses InvokeServer(Name, models) for boolean properties.
+    local ok, r1, r2, r3 = pcall(function() return rf:InvokeServer(property, list) end)
+    print(string.format("[BABFT] coop %s rf=%s ret=%s/%s/%s ok=%s", property,
+        fullName(rf), tostring(r1), tostring(r2), tostring(r3), tostring(ok)))
+    if not ok or r1 == false then
+        print("[BABFT] coop property " .. property .. " failed: " .. tostring(r1))
+        return false
+    end
+    local modelNames = {}
+    for _, m in ipairs(list) do table.insert(modelNames, tostring(m and m.Name or "nil")) end
+    print(string.format("[BABFT] coop %s requested for %d model(s): %s", property, #list, table.concat(modelNames, ", ")))
+    return true
+end
+
+function Coop.ServerToggle(models, property)
+    return Coop.ServerToggleList(models, property)
+end
+
+function Coop.ModelFlags(model)
+    local anchored, collision = false, false
+    if not model then return true, true end
+    local pp = modelPP(model)
+    if pp then
+        anchored = pp.Anchored
+        collision = pp.CanCollide
+    end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            anchored = anchored or d.Anchored
+            collision = collision or d.CanCollide
+        end
+    end
+    return anchored, collision
+end
+
+function Coop.ModelsFree(models)
+    for _, m in ipairs(models or {}) do
+        if not m or not m.Parent then return false end
+        if Coop.ModelPropertyOn(m, "Anchored") then return false end
+        if Coop.ModelPropertyOn(m, "Collision") then return false end
+    end
+    return true
+end
+
+function Coop.FreeModels(models)
+    local anchoredGroups, collisionGroups = {}, {}
+    for _, m in ipairs(models or {}) do
+        if m and m.Parent then
+            if Coop.ModelPropertyOn(m, "Anchored") then
+                local name = Coop.PropertyName(m, "Anchored")
+                anchoredGroups[name] = anchoredGroups[name] or {}
+                table.insert(anchoredGroups[name], m)
+            end
+            if Coop.ModelPropertyOn(m, "Collision") then
+                local name = Coop.PropertyName(m, "Collision")
+                collisionGroups[name] = collisionGroups[name] or {}
+                table.insert(collisionGroups[name], m)
+            end
+        end
+    end
+    local okA, okC = true, true
+    for name, list in pairs(anchoredGroups) do
+        if not Coop.ServerToggleList(list, name) then okA = false end
+    end
+    for name, list in pairs(collisionGroups) do
+        if not Coop.ServerToggleList(list, name) then okC = false end
+    end
+    if not okA or not okC then return false end
+
+    -- Wait for replicated values. Never set Anchored/CanCollide locally and
+    -- mistake that local change for a server-side result.
+    print(string.format("[BABFT] coop free models check: count=%d", #(models or {})))
+    local t0 = os.clock()
+    while os.clock() - t0 < 8 do
+        if Coop.ModelsFree(models) then return true end
+        task.wait(0.1)
+    end
+    -- Replication can arrive between the last poll and the timeout. Recheck
+    -- before declaring failure; do not report false=false as "not confirmed".
+    if Coop.ModelsFree(models) then return true end
+    for _, m in ipairs(models or {}) do
+        local a, c = Coop.ModelFlags(m)
+        local parentName = m and m.Parent and m.Parent.Name or "nil"
+        local onA = m and Coop.ModelPropertyOn(m, "Anchored") or false
+        local onC = m and Coop.ModelPropertyOn(m, "Collision") or false
+        local pp = m and modelPP(m)
+        local posText = pp and string.format("(%.2f, %.2f, %.2f)", pp.Position.X, pp.Position.Y, pp.Position.Z) or "no-primary-part"
+        print(string.format("[BABFT] coop server property not confirmed: %s parent=%s anchored=%s collision=%s onAnchored=%s onCollision=%s pos=%s",
+            tostring(m and m.Name), tostring(parentName), tostring(a), tostring(c), tostring(onA), tostring(onC), posText))
+    end
+    return false
+end
+
+function Coop.FreeModel(model)
+    return Coop.FreeModels({ model })
+end
+
+function Coop.WatchModel(model, label)
+    if not model or Coop.WatchedModels[model] then return end
+    Coop.WatchedModels[model] = true
+    local function positionText()
+        local pp = modelPP(model)
+        if not pp then return "no-primary-part" end
+        return string.format("(%.2f, %.2f, %.2f)", pp.Position.X, pp.Position.Y, pp.Position.Z)
+    end
+    -- Model.Destroyed is not available in this client. Destroy also detaches
+    -- the instance, so AncestryChanged is the supported disappearance signal.
+    local ok, err = pcall(function()
+        model.AncestryChanged:Connect(function(_, parent)
+            if not parent then
+                print("[BABFT] coop model unparented/destroyed: " .. tostring(label) .. " pos=" .. positionText())
+            end
+        end)
+    end)
+    if not ok then
+        Coop.WatchedModels[model] = nil
+        print("[BABFT] coop watch error: " .. tostring(err))
+    end
+end
+
+function Coop.RigList(c)
+    -- Cake is the attachment, not a structural block to toggle blindly. The
+    -- seats are the models whose Anchored/Collision flags are released through
+    -- PropertiesTool. There is deliberately no PlasticBlock support platform.
+    local out, seen = {}, {}
+    local function add(m)
+        if m and not seen[m] then
+            seen[m] = true
+            table.insert(out, m)
+        end
+    end
+    if not c then return out end
+    if c.seats then
+        for _, entry in ipairs(c.seats) do add(entry.model) end
+    end
+    if c.hookSeat then add(c.hookSeat.model) end
+    return out
+end
+
+function Coop.TargetSeatedOnMe(c, target)
+    target = target or (c and c.hookTarget)
+    if not c or not target or not c.seats then return false end
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    for _, entry in ipairs(c.seats) do
+        local part = entry and entry.part
+        if part and part.Parent then
+            if hum.SeatPart == part then return true end
+            local ok, occupant = pcall(function() return part.Occupant end)
+            if ok and occupant == hum then return true end
+        end
+    end
+    return false
+end
+
+function Coop.AttachmentObserved(c)
+    -- The seat and Cake are the complete coop rig. Do not require a separate
+    -- platform: an unanchored support block can fall and must not stop flight.
+    if not c or not c.seatModel or not c.seatModel.Parent
+        or not c.cakeModel or not c.cakeModel.Parent then
+        return false
+    end
+    local hrp = getHRP()
+    local cakePP = modelPP(c.cakeModel)
+    local seatPP = modelPP(c.seatModel)
+    if not hrp or not cakePP or not seatPP then return false end
+    -- These are gross-separation checks, not a claim that a weld exists. They
+    -- catch a Cake/seat left behind while the player flies away.
+    if (cakePP.Position - seatPP.Position).Magnitude >= 45
+        or (cakePP.Position - hrp.Position).Magnitude >= 70 then
+        return false
+    end
+    if c.farming and (seatPP.Position - hrp.Position).Magnitude >= 40 then
+        return false
+    end
+    return true
+end
+
+function Coop.CheckAttachmentMotion(c)
+    if not c or not c.attachmentPending or c.attached then return end
+    local hrp = getHRP()
+    local seatPP = c.seatModel and modelPP(c.seatModel)
+    if not hrp or not seatPP then return end
+    if not c.attachReference then
+        c.attachReference = { player = hrp.Position, seat = seatPP.Position }
+        return
+    end
+    local playerDelta = hrp.Position - c.attachReference.player
+    if playerDelta.Magnitude > 400 then
+        -- A respawn is a new reference, not evidence of attachment.
+        c.attachReference = { player = hrp.Position, seat = seatPP.Position }
+        return
+    end
+    local seatDelta = seatPP.Position - c.attachReference.seat
+    local followError = (seatDelta - playerDelta).Magnitude
+    if playerDelta.Magnitude > 8
+        and seatDelta.Magnitude > playerDelta.Magnitude * 0.5
+        and followError < math.max(4, playerDelta.Magnitude * 0.35) then
+        c.attached = true
+        c.attachmentPending = false
+        c.attachReference = nil
+        c.attachmentWarning = nil
+        print(string.format("[BABFT] coop Cake attachment followed player: travel=%.2f followError=%.2f",
+            playerDelta.Magnitude, followError))
+    end
+end
+
+function Coop.SyncRig(c)
+    if not c or not Coop.Enabled then return false end
+    local attached = Coop.AttachmentObserved(c)
+    c.attachmentObserved = attached
+    if not attached then
+        Coop.MotionBlocked = true
+        if not c.attachmentWarning then
+            c.attachmentWarning = true
+            print("[BABFT] coop Cake/seat separation or missing model; motion blocked")
+            Coop.SetStatus("Cake/стул не удерживаются; полёт остановлен")
+        end
+        return false
+    end
+    c.attachmentWarning = nil
+    Coop.CheckAttachmentMotion(c)
+    if c.farming then
+        c.targetSeated = Coop.TargetSeatedOnMe(c)
+        if not c.targetSeated then
+            Coop.MotionBlocked = true
+            if not c.targetWarning then
+                c.targetWarning = true
+                print("[BABFT] coop target left our seat; motion blocked")
+                Coop.SetStatus("цель встала; автофарм остановлен")
+            end
+            return false
+        end
+        c.targetWarning = nil
+    end
+    -- Never PivotTo replicated blocks here. Cake must carry the rig through
+    -- the game's physics; local teleporting would only simulate the requested
+    -- behaviour on our client.
+    return true
+end
+
+function Coop.Build()
+    Coop.PropertyToggled = {}
+    local airCF = Coop.AirCF(LP)
+    if not airCF then Coop.SetStatus("не удалось определить высоту над землёй") return nil end
+    -- Coop rig is only the anchored seat plus Cake. PlasticBlock was a falling
+    -- support and is neither created nor required for attachment or flight.
+    Coop.SetStatus("строю стул для Cake-конструкции")
+    local centerCF = CFrame.new(airCF.Position + Vector3.new(0, 4, 0))
+    local entries = {}
+    for i = 1, 1 do
+        if not Coop.Enabled then return nil end
+        local angle = (i - 1) * 2 * math.pi
+        local pos = centerCF.Position + Vector3.new(math.cos(angle) * 4.5, 0, math.sin(angle) * 4.5)
+        local seatCF = CFrame.new(pos)
+        pcall(function() seatCF = CFrame.lookAt(pos, centerCF.Position) end)
+        local entry = Coop.PlaceSeat(seatCF, true)
+        if not entry then
+            Coop.SetStatus("не удалось поставить временное сиденье")
+            return nil
+        end
+        table.insert(entries, entry)
+        task.wait(0.15)
+    end
+    local lead = entries[1]
+    for _, entry in ipairs(entries) do
+        entry.rel = lead.homeCF:ToObjectSpace(entry.homeCF)
+    end
+    local c = {
+        seats = entries,
+        centerCF = centerCF,
+        homeCF = centerCF,
+        cakeModel = nil,
+        cakeKind = nil,
+        hookSeat = nil,
+        hookTarget = nil,
+        targetSeated = false,
+        hookOther = nil,
+        hookOtherModel = nil,
+        attached = false,
+        attachmentObserved = false,
+        attachmentPending = false,
+        attachReference = nil,
+        farming = false,
+        targetWarning = nil,
+        attachmentWarning = nil,
+    }
+    c.seatModel = lead.model
+    c.seatPart = lead.part
+    Coop.WatchModel(entries[1].model, "Seat")
+    Coop.Contraption = c
+    Coop.HomeCF = centerCF
+    Coop.SetStatus("Cake-стул построен; сажусь и ставлю Cake")
+    print(string.format("[BABFT] coop seat-only rig origin Y=%.2f", airCF.Position.Y))
+    return c
+end
+
+function Coop.SitOne(c, index, player)
+    if not c or not c.seats or not c.seats[index] or not player then return false end
+    local entry = c.seats[index]
+    local part = entry.part
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not part or not hum or not hrp or not part.Parent then return false end
+    if hum.SeatPart == part then return true end
+    if not part:IsA("Seat") and not part:IsA("VehicleSeat") then return false end
+    if hum.SeatPart then
+        pcall(function() hum.Sit = false end)
+        pcall(function() hum.Jump = true end)
+        task.wait(0.1)
+    end
+    for _ = 1, 3 do
+        pcall(function()
+            hrp.CFrame = part.CFrame * CFrame.new(0, 2.5, 0)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+        task.wait(0.12)
+        local ok, err = pcall(function() part:Sit(hum) end)
+        task.wait(0.25)
+        if hum.SeatPart == part or part.Occupant == hum then return true end
+        if not ok then print("[BABFT] coop Sit error: " .. tostring(err)) end
+    end
+    return false
+end
+
+function Coop.AttachCake(c, player)
+    local char = player and player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp or not c or not c.seatModel then return false end
+    local torso = char:FindFirstChild("LowerTorso") or char:FindFirstChild("UpperTorso") or hrp
+    local placeCF = torso.CFrame
+    local seatPP = modelPP(c.seatModel)
+    if seatPP then
+        local contact = seatPP.Position:Lerp(torso.Position, 0.65)
+        if (contact - torso.Position).Magnitude <= 4 then
+            placeCF = CFrame.new(contact)
+        end
+    end
+    -- Cake is placed unanchored at the avatar while the avatar is on the
+    -- seat. Coop.Sit equips BuildingTool before SitOne; noEquip here avoids
+    -- unequipping it and breaking that pose. No local weld or PivotTo is used.
+    for _, kind in ipairs({ "Cake" }) do
+        local d = LP and LP.Data and LP.Data:FindFirstChild(kind)
+        if d and (d.Value or 0) > 0 then
+            local model = Coop.PlaceBlock(kind, placeCF, false, true)
+            local pp = model and modelPP(model)
+            if pp and (pp.Position - torso.Position).Magnitude < 12 then
+                c.cakeModel = model
+                c.cakeKind = kind
+                Coop.WatchModel(model, kind)
+                print(string.format("[BABFT] coop %s placed at torso/seat contact: cake-seat distance=%.2f",
+                    kind, (pp.Position - (modelPP(c.seatModel) or pp).Position).Magnitude))
+                return true
+            end
+            if model then
+                Coop.WatchModel(model, kind .. " (too far)")
+                print("[BABFT] coop " .. kind .. " appeared too far from torso")
+            end
+        end
+    end
+    return false
+end
+
+function Coop.Sit(c)
+    if not c or not c.seats or #c.seats < 1 then return false end
+    -- Equip the placement tool before sitting; AttachCake can then place Cake
+    -- without unequipping it and disturbing the seated contact.
+    equipTool("BuildingTool")
+    if not Coop.SitOne(c, 1, LP) then
+        Coop.SetStatus("не удалось сесть на своё сиденье")
+        return false
+    end
+    if not c.cakeModel or not c.cakeModel.Parent then
+        Coop.SetStatus("ставлю Cake у торса для крепления стула")
+        if not Coop.AttachCake(c, LP) then
+            Coop.SetStatus("Cake не поставился; кооп остановлен")
+            return false
+        end
+    end
+    -- Let the server replicate Cake and its contact before releasing the seat.
+    task.wait(0.5)
+
+    -- Release the structure only after Cake has been placed. Cake itself must
+    -- remain unanchored; it is the glue, not another anchored platform block.
+    if not Coop.FreeModels(Coop.RigList(c)) then
+        Coop.SetStatus("сервер не снял якорь/коллизию; кооп остановлен")
+        return false
+    end
+    if Coop.ModelPropertyOn(c.cakeModel, "Anchored") then
+        if not Coop.ServerToggleList({ c.cakeModel }, "Anchored") then
+            Coop.SetStatus("не удалось снять якорь с Cake")
+            return false
+        end
+    end
+    if Coop.ModelPropertyOn(c.cakeModel, "Collision") then
+        if not Coop.ServerToggleList({ c.cakeModel }, "Collision") then
+            Coop.SetStatus("не удалось снять коллизию с Cake")
+            return false
+        end
+    end
+
+    local observed = false
+    for _ = 1, 12 do
+        if Coop.AttachmentObserved(c) then
+            observed = true
+            break
+        end
+        task.wait(0.1)
+    end
+    if not observed then
+        Coop.SetStatus("Cake/стул отстали после снятия якоря; полёт не включён")
+        print("[BABFT] coop attachment not observed; refusing to start flight")
+        return false
+    end
+    -- Proximity alone is not proof of a server-side attachment. Keep the
+    -- attachment pending until SyncRig observes the seat following the player.
+    c.attached = false
+    c.attachmentObserved = true
+    c.attachmentPending = true
+    c.attachReference = nil
+    c.attachmentWarning = nil
+    c.farming = false
+    Coop.MotionBlocked = false
+
+    -- Stand up after the placement/proximity check. Actual seat following is
+    -- verified by CheckAttachmentMotion during the verification climb.
+    local hum = getHumanoid()
+    if hum and hum.SeatPart then
+        pcall(function() hum.Sit = false end)
+        pcall(function() hum.Jump = true end)
+        task.wait(0.2)
+    end
+    if hum then pcall(function() hum.PlatformStand = true end) end
+    local hrp = getHRP()
+    local seatPP = modelPP(c.seatModel)
+    if hrp and seatPP then
+        c.attachReference = { player = hrp.Position, seat = seatPP.Position }
+    end
+    destroyFarmPlatform()
+    Coop.SetStatus((c.cakeKind or "Cake") .. " поставлен; проверяю, что стул следует за мной")
+    if Coop.SetFly then Coop.SetFly(true) end
+    return true
+end
+
+function Coop.HookTarget(c, target)
+    if not c or not target then return false end
+    if target == LP then
+        -- Solo mode has no second player to be seated; do not fabricate one.
+        c.hookTarget = target
+        c.targetSeated = false
+        c.farming = false
+        return true
+    end
+    local entry = c.seats and c.seats[1]
+    if not entry or not entry.part or not entry.part.Parent then
+        Coop.SetStatus("мой прикреплённый стул недоступен")
+        return false
+    end
+    if not c.attached or not Coop.AttachmentObserved(c) then
+        Coop.SetStatus("крепление Cake ещё не подтверждено; посадку цели не начинаю")
+        return false
+    end
+    c.hookSeat = entry
+    c.hookTarget = target
+    c.hookOther = nil
+    c.hookOtherModel = nil
+    c.targetSeated = false
+    c.farming = false
+    c.targetWarning = nil
+    Coop.MotionBlocked = false
+
+    local function seatedNow()
+        return Coop.TargetSeatedOnMe(c, target)
+    end
+    local function seated()
+        if not c.attached or not Coop.AttachmentObserved(c) then
+            Coop.SetStatus("Cake/стул отстали; посадка не подтверждена")
+            return false
+        end
+        c.targetSeated = true
+        c.farming = true
+        c.targetWarning = nil
+        Coop.MotionBlocked = false
+        Coop.SetStatus(target.Name .. " сидит на моём Cake-стуле; начинаю кооп-фарм")
+        print("[BABFT] coop target seated on my attached seat: " .. target.Name)
+        return true
+    end
+    if seatedNow() then return seated() end
+
+    -- FlyToPlayer has brought us close. A best-effort Sit call can help when
+    -- the game accepts it, but another player's replicated SeatPart is the
+    -- only confirmation that counts.
+    local tchar = target.Character
+    local thum = tchar and tchar:FindFirstChildOfClass("Humanoid")
+    local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+    local seatPP = modelPP(entry.model) or entry.part
+    if thum and thrp and seatPP and (thrp.Position - seatPP.Position).Magnitude < 35 then
+        for _ = 1, 3 do
+            if seatedNow() then return seated() end
+            if thum.SeatPart then
+                pcall(function() thum.Sit = false end)
+                pcall(function() thum.Jump = true end)
+                task.wait(0.1)
+            end
+            pcall(function()
+                thrp.CFrame = entry.part.CFrame * CFrame.new(0, 2.5, 0)
+                thrp.AssemblyLinearVelocity = Vector3.zero
+                thrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+            task.wait(0.12)
+            local ok, err = pcall(function() entry.part:Sit(thum) end)
+            task.wait(0.25)
+            if seatedNow() then return seated() end
+            if not ok then print("[BABFT] coop target Sit error: " .. tostring(err)) end
+        end
+    end
+
+    Coop.SetStatus(target.Name .. ": сядьте на мой прикреплённый стул; жду 12 секунд")
+    local t0 = os.clock()
+    while Coop.Enabled and os.clock() - t0 < 12 do
+        if seatedNow() then return seated() end
+        task.wait(0.2)
+    end
+    Coop.SetStatus(target.Name .. ": посадка на мой стул не подтверждена; автофарм не начат")
+    return false
+end
+
+function Coop.StopMotion()
+    Coop.FlyTarget = nil
+    Coop.FlyTargetPlayer = nil
+    Coop.FlyTargetSeat = nil
+    Coop.Zigzag = false
+    Coop.Braking = true
+    local hrp = getHRP()
+    if hrp then pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end) end
+end
+
+function Coop.FlightTimeout(distance, timeout)
+    local speed = math.max(40, Coop.FlightSpeed or 140)
+    local auto = distance and (distance / (speed * 0.35) + 20) or 30
+    return math.max(timeout or 12, math.min(Coop.ApproachTimeoutMax or 300, auto))
+end
+
+function Coop.FlyTo(c, pos, timeout)
+    if not pos then return false end
+    Coop.FlyTargetPlayer = nil
+    Coop.FlyTargetSeat = nil
+    Coop.Zigzag = false
+    Coop.MotionBlocked = false
+    Coop.Braking = false
+    Coop.FlyTarget = pos
+    if Coop.SetFly then Coop.SetFly(true) end
+    local t0 = os.clock()
+    local hrp = getHRP()
+    local initialDist = hrp and (hrp.Position - pos).Magnitude or nil
+    local limit = Coop.FlightTimeout(initialDist, timeout)
+    local arrived = false
+    while Coop.Enabled and os.clock() - t0 < limit do
+        if not Coop.SyncRig(c) then
+            Coop.StopMotion()
+            return false
+        end
+        hrp = getHRP()
+        if hrp and (hrp.Position - pos).Magnitude < 4 then
+            arrived = true
+            break
+        end
+        task.wait(0.04)
+    end
+    if not arrived then
+        print(string.format("[BABFT] coop fly failed initial=%.2f remaining=%.2f elapsed=%.2f limit=%.2f",
+            initialDist or -1, hrp and (hrp.Position - pos).Magnitude or -1, os.clock() - t0, limit))
+    end
+    Coop.StopMotion()
+    return arrived
+end
+
+function Coop.FlyToPlayer(c, target, timeout)
+    if not target then return false end
+    Coop.FlyTargetOffset = Vector3.new(0, 5, 0)
+    local initialTargetHRP = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+    local initialMeHRP = getHRP()
+    local initialDist = nil
+    if initialMeHRP and initialTargetHRP then
+        initialDist = (initialMeHRP.Position - (initialTargetHRP.Position + Coop.FlyTargetOffset)).Magnitude
+    end
+    -- A direct flight can cross several stages. Scale the timeout with the
+    -- actual distance instead of giving every approach only 12 seconds.
+    local limit = Coop.FlightTimeout(initialDist, timeout)
+    local arriveRadius = initialDist and math.min(10, math.max(4, initialDist * 0.01)) or 4
+
+    Coop.LastApproachReason = nil
+    Coop.LastApproachDistance = initialDist or 0
+    Coop.FlyTarget = nil
+    Coop.FlyTargetPlayer = target
+    -- The target's own seat is not our attachment point. Follow the target
+    -- avatar only; HookTarget subsequently asks the target to use our seat.
+    Coop.FlyTargetSeat = nil
+    Coop.Zigzag = false
+    Coop.MotionBlocked = false
+    Coop.Braking = false
+    if Coop.SetFly then Coop.SetFly(true) end
+
+    local t0 = os.clock()
+    local lastLog = t0 - 2
+    local lastProgress = t0
+    local lastPos = initialMeHRP and initialMeHRP.Position
+    local arrived = false
+    while Coop.Enabled and os.clock() - t0 < limit do
+        local now = os.clock()
+        if not Coop.SyncRig(c) then
+            Coop.LastApproachReason = "Cake/seat separation or missing model"
+            break
+        end
+        local tchar = target.Character
+        local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+        if not thrp then
+            Coop.LastApproachReason = "target HumanoidRootPart missing"
+            break
+        end
+        local flightPos = thrp.Position + Coop.FlyTargetOffset
+        Coop.FlyTarget = flightPos
+        local hrp = getHRP()
+        if hrp then
+            local dist = (hrp.Position - flightPos).Magnitude
+            Coop.LastApproachDistance = dist
+            if dist < arriveRadius then
+                if not c.attachmentPending or c.attached then
+                    arrived = true
+                    break
+                end
+                Coop.LastApproachReason = "attachment not confirmed"
+                break
+            end
+            if not lastPos or (hrp.Position - lastPos).Magnitude > 0.5 then
+                lastPos = hrp.Position
+                lastProgress = now
+            elseif now - lastProgress > 15 and dist > 8 then
+                -- Do not confuse a blocked path with a target that simply moved
+                -- farther away. The log now includes the remaining distance.
+                Coop.LastApproachReason = "no movement for 15 seconds"
+                break
+            end
+        end
+        if now - lastLog >= 2 then
+            print(string.format(
+                "[BABFT] coop approach target=%s dist=%.2f initial=%.2f elapsed=%.1f/%.1f attached=%s blocked=%s",
+                tostring(target.Name), Coop.LastApproachDistance or -1, initialDist or -1,
+                now - t0, limit, tostring(c and c.attached), tostring(Coop.MotionBlocked)))
+            lastLog = now
+        end
+        task.wait(0.04)
+    end
+    Coop.StopMotion()
+    if not arrived then
+        Coop.LastApproachReason = Coop.LastApproachReason or "timeout"
+        print(string.format(
+            "[BABFT] coop approach failed target=%s reason=%s dist=%.2f elapsed=%.2f limit=%.2f",
+            tostring(target.Name), tostring(Coop.LastApproachReason),
+            Coop.LastApproachDistance or -1, os.clock() - t0, limit))
+    end
+    return arrived
+end
+
+local function coopTriangle(x)
+    x = x % 1
+    if x < 0.5 then return x * 4 - 1 end
+    return 3 - x * 4
+end
+
+function Coop.StageCF(dp, index)
+    local base = dp.CFrame
+    local now = os.clock()
+    local side = base.RightVector
+    -- Triangle waves make a fast lateral zigzag rather than a single approach
+    -- followed by a stop. The base stage position remains the arrival test.
+    local lateral = coopTriangle(now * 1.8 + index * 0.13) * 18
+    local vertical = coopTriangle(now * 2.3 + index * 0.17) * 4
+    local pos = base.Position + side * lateral + Vector3.new(0, 5 + vertical, 0)
+    return CFrame.new(pos) * (base - base.Position)
+end
+
+function Coop.FlyStage(c, dp, index)
+    if not dp or not c or not c.attached then return false end
+    local basePos = dp.Position + Vector3.new(0, 4, 0)
+    local initialHRP = getHRP()
+    local initialDist = initialHRP and (initialHRP.Position - basePos).Magnitude or nil
+    local limit = Coop.FlightTimeout(initialDist, 10)
+    local t0 = os.clock()
+    local arrived = false
+    Coop.FlyTargetPlayer = nil
+    Coop.FlyTargetSeat = nil
+    Coop.Zigzag = true
+    Coop.ZigzagBase = dp.CFrame
+    Coop.ZigzagIndex = index
+    Coop.MotionBlocked = false
+    Coop.Braking = false
+    if Coop.SetFly then Coop.SetFly(true) end
+    while Coop.Enabled and os.clock() - t0 < limit do
+        if not Coop.SyncRig(c) then
+            Coop.StopMotion()
+            return false
+        end
+        local hrp = getHRP()
+        if not hrp then
+            Coop.StopMotion()
+            return false
+        end
+        if (hrp.Position - basePos).Magnitude < 22 then
+            arrived = true
+            break
+        end
+        Coop.FlyTarget = Coop.StageCF(dp, index).Position
+        task.wait(0.03)
+    end
+    if not arrived then
+        local hrpNow = getHRP()
+        print(string.format("[BABFT] coop stage fly failed stage=%s remaining=%.2f elapsed=%.2f limit=%.2f",
+            tostring(index), hrpNow and (hrpNow.Position - basePos).Magnitude or -1,
+            os.clock() - t0, limit))
+        Coop.StopMotion()
+        return false
+    end
+    -- Do not stop between stages: the next stage immediately replaces the
+    -- zigzag target, keeping the fast cooperative flight continuous.
+    return true
+end
+
+function Coop.ClaimGold(c, target, stage)
+    if not c or not target then return false, 0 end
+    if not c.attached or not Coop.AttachmentObserved(c) or Coop.MotionBlocked
+        or (target ~= LP and not Coop.TargetSeatedOnMe(c, target)) then
+        Coop.SetStatus("крепление/посадка не подтверждены; заявка золота пропущена")
+        print("[BABFT] coop gold claim skipped: attachment or target seat not confirmed")
+        return false, 0
+    end
+    local before = curGold()
+    local claimed = Farm.ClaimStageGold(stage)
+    local gain = math.max(0, curGold() - before)
+    print(string.format("[BABFT] coop gold stage=%s claimed=%s gain=%d total=%d targetSeated=%s",
+        tostring(stage), tostring(claimed), gain, curGold(), tostring(target == LP or Coop.TargetSeatedOnMe(c, target))))
+    return claimed, gain
+end
+
+function Coop.TouchChest(c, target, trigger, beforeChar)
+    if not trigger then return end
+    if not Coop.FlyTo(c, trigger.Position + Vector3.new(0, 3, 0), 12) then
+        Coop.SetStatus("не долетели до сундука с прикреплённым стулом")
+        return
+    end
+    if target ~= LP and not Coop.TargetSeatedOnMe(c, target) then
+        Coop.SetStatus("цель встала перед сундуком; заявка пропущена")
+        return
+    end
+    local goldBefore = curGold()
+    for _ = 1, 6 do
+        if not Coop.Enabled then return end
+        for _, p in ipairs({ LP, target }) do
+            local char = p and p.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                pcall(function()
+                    if firetouchinterest then
+                        firetouchinterest(hrp, trigger, 0)
+                        firetouchinterest(hrp, trigger, 1)
+                        firetouchinterest(hrp, trigger, 0)
+                    end
+                end)
+            end
+        end
+        task.wait(0.2)
+        if curGold() > goldBefore or (LP and LP.Character ~= beforeChar) then break end
+    end
+    Coop.ClaimGold(c, target, "chest")
+end
+
+function Coop.Loop()
+    if Coop.Running then return end
+    Coop.Running = true
+    Coop.LastError = nil
+    Coop.StopReason = nil
+    local okAll, errAll = pcall(function()
+        while Coop.Enabled do
+            local okRun, errRun = pcall(function()
+                local target = Coop.FindPlayer(Coop.TargetName)
+                if not target or not target.Character then
+                    Coop.SetStatus("игрок «" .. tostring(Coop.TargetName) .. "» не найден или без персонажа")
+                    Coop.Wait(1)
+                    return
+                end
+                local c = Coop.Contraption
+                if not c then
+                    Coop.SetStatus("строю Cake-стул без опорной платформы…")
+                    c = Coop.Build()
+                    if not c then Coop.Wait(2) return end
+                elseif not c.seats or #c.seats < 1 then
+                    Coop.StopReason = "конструкция повреждена; автоматическая перестройка отключена, нажмите «Заново»"
+                    Coop.Enabled = false
+                    return
+                end
+                if not Coop.WaitAlive(20) then return end
+                local prepared = c.attached and Coop.AttachmentObserved(c)
+                if not prepared then
+                    if not Coop.Sit(c) then
+                        Coop.SetStatus("ошибка прикрепления; кооп остановлен, включите заново после проверки")
+                        Coop.Enabled = false
+                        return
+                    end
+                else
+                    c.farming = false
+                    c.attachmentWarning = nil
+                    Coop.MotionBlocked = false
+                    Coop.SetStatus("Cake-стул уже прикреплён; подлетаю к цели")
+                end
+                if c.attachmentPending and not c.attached then
+                    local hrp = getHRP()
+                    local verified = hrp and Coop.FlyTo(c, hrp.Position + Vector3.new(0, 25, 0), 4)
+                    if not verified or not c.attached then
+                        Coop.SetStatus("крепление Cake не подтвердилось; кооп остановлен")
+                        Coop.Enabled = false
+                        return
+                    end
+                end
+                local beforeChar = LP and LP.Character
+                local sessionGold = curGold()
+                if target ~= LP then
+                    Coop.SetStatus("Cake-стул следует за мной; полёт к " .. target.Name)
+                    local tchar = target.Character
+                    local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+                    if not thrp then
+                        Coop.SetStatus("у цели пропал HumanoidRootPart; полёт остановлен")
+                        return
+                    end
+                    if not Coop.FlyToPlayer(c, target, 12) then
+                        local reason = Coop.LastApproachReason or "unknown"
+                        Coop.StopReason = "не удалось подлететь к " .. target.Name
+                            .. " (" .. reason .. "); конструкция сохранена, автоматическая перестройка отключена"
+                        print("[BABFT] coop approach stopped without rebuilding: " .. reason)
+                        Coop.Enabled = false
+                        return
+                    end
+                    if not Coop.HookTarget(c, target) then
+                        Coop.StopReason = "цель не сидит на моём стуле; автофарм не начат, конструкция сохранена"
+                        Coop.Enabled = false
+                        return
+                    end
+                end
+                for i = 1, 10 do
+                    if not Coop.Enabled then return end
+                    if target ~= LP and not Coop.TargetSeatedOnMe(c, target) then
+                        error("цель встала с моего стула до стадии " .. i)
+                    end
+                    local normal = stagesNormal()
+                    local st = normal and normal:FindFirstChild("CaveStage" .. i)
+                    local dp = st and st:FindFirstChild("DarknessPart")
+                    if not dp then error("нет DarknessPart стадии " .. i) end
+                    Coop.SetStatus("быстрый зигзаг: кооп стадия " .. i .. "/10")
+                    if not Coop.FlyStage(c, dp, i) then
+                        if not Coop.Enabled then return end
+                        error("полёт к стадии " .. i .. " прерван")
+                    end
+                    Coop.ClaimGold(c, target, i)
+                end
+                if not Coop.Enabled then return end
+                Coop.SetStatus("кооп сундук")
+                Coop.TouchChest(c, target, Coop.ChestTrigger(), beforeChar)
+                Coop.SetStatus("возврат/возрождение")
+                local t0 = os.clock()
+                while Coop.Enabled and LP and LP.Character == beforeChar and os.clock() - t0 < 10 do
+                    task.wait(0.2)
+                end
+                if Coop.Enabled then
+                    if LP and LP.Character ~= beforeChar then
+                        Coop.WaitAlive(20)
+                    else
+                        local zone = myZone()
+                        if zone then Coop.FlyTo(c, zone.Position + Vector3.new(0, 35, 0), 8) end
+                        Coop.Wait(1)
+                    end
+                    if curGold() > sessionGold then
+                        Coop.Runs = Coop.Runs + 1
+                        print(string.format("[BABFT] coop run #%d done: gain=%d gold=%d",
+                            Coop.Runs, math.max(0, curGold() - sessionGold), curGold()))
+                    end
+                end
+            end)
+            if not okRun then
+                -- A failed build/attachment must not silently create another rig.
+                -- Require a manual restart after the complete log has been checked.
+                Coop.LastError = tostring(errRun)
+                print("[BABFT] coop error; automatic retry disabled: " .. tostring(errRun))
+                Coop.Enabled = false
+            end
+            if Coop.Enabled then Coop.Wait(0.5) end
+        end
+    end)
+    Coop.FlyTarget = nil
+    Coop.FlyTargetPlayer = nil
+    Coop.FlyTargetSeat = nil
+    Coop.Zigzag = false
+    Coop.MotionBlocked = false
+    Coop.Braking = false
+    if Coop.Contraption then
+        Coop.Contraption.farming = false
+        Coop.Contraption.targetSeated = false
+    end
+    if Coop.SetFly then Coop.SetFly(false) end
+    local humOff = getHumanoid()
+    if humOff then pcall(function() humOff.PlatformStand = false end) end
+    -- Do not re-anchor or PivotTo replicated blocks from the client here.
+    -- Cake is allowed to remain as the game's attachment; no local weld exists.
+    destroyFarmPlatform()
+    if not okAll then print("[BABFT] coop error: " .. tostring(errAll)) end
+    if Coop.StopReason then
+        Coop.SetStatus(Coop.StopReason)
+    elseif Coop.LastError then
+        Coop.SetStatus("ошибка коопа; остановлен, нужен ручной перезапуск")
+    else
+        Coop.SetStatus("выключен")
+    end
+    Coop.Running = false
+end
+
 farmToggle = farmTab:AddToggle({ Name = "AutoFarm Gold", Default = false, Callback = function(state)
     Farm.Enabled = state
-    if state then task.spawn(farmLoop) end
+    if state then task.spawn(Farm.Loop) end
 end })
 
 farmTab:AddTextBox({ Name = "Цель (Goal), золото", Placeholder = "2000000", Default = "2000000",
@@ -3448,8 +4732,21 @@ farmTab:AddTextBox({ Name = "Цель (Goal), золото", Placeholder = "2000
         if n and n > 0 then Farm.Goal = math.floor(n) end
     end })
 
-farmTab:AddSlider({ Name = "Задержка на стадии, сек", Min = 0, Max = 20, Default = 6, Increment = 0.5,
+farmTab:AddSlider({ Name = "Пауза после ТП к стадии, сек", Min = 0, Max = 20, Default = 2.3, Increment = 0.1,
     Callback = function(v) Farm.StageTime = v end })
+
+farmTab:AddTextBox({ Name = "Игрок для кооп-фарма (ник)", Placeholder = "username", Default = "",
+    Callback = function(t) Coop.TargetName = t end })
+coopToggle = farmTab:AddToggle({ Name = "Кооп-фарм с игроком", Default = false, Callback = function(state)
+    Coop.Enabled = state
+    if state then task.spawn(Coop.Loop) end
+end })
+Coop.StatusLabel = farmTab:AddLabel({ Name = "Статус кооп-фарма", Height = 44,
+    Text = "Кооп: Cake у торса, PropertiesTool снимает якорь/коллизию, затем полёт к нику. Цель должна сесть на мой Cake-стул; дальше быстрый зигзаг и автофарм." })
+farmTab:AddButton({ Name = "Пересобрать Cake-стул", ButtonText = "Заново", Callback = function()
+    Coop.Contraption = nil
+    Coop.SetStatus("Cake-стул будет пересобран без опорной платформы")
+end })
 
 farmStatsLabel = farmTab:AddLabel({ Name = "Статистика фарма", Height = 76,
     Text = "Фарм выключен. Включите AutoFarm Gold — здесь будут золото, цель, ETA и забеги." })
@@ -3471,7 +4768,8 @@ farmTab:AddButton({ Name = "Телепорт к сундуку", ButtonText = "�
         local normal = stagesNormal()
         local endPart = normal and normal:FindFirstChild("TheEnd")
         local chest = endPart and endPart:FindFirstChild("GoldenChest")
-        if chest then teleportCharTo(chest.CFrame * CFrame.new(0, 4, 0)) end
+        local trigger = chest and chest:FindFirstChild("Trigger") or chest
+        if trigger then farmTeleportTo(trigger.CFrame) end
     end)
 end })
 
@@ -3479,6 +4777,7 @@ farmTab:AddButton({ Name = "Сбросить статистику", ButtonText =
     Farm.Runs = 0
     Farm.LastGain = 0
     Farm.BestGain = 0
+    Farm.Fails = 0
     Farm.Rate = 0
     Farm.StartGold = curGold()
     Farm.StartTime = os.clock()
@@ -3505,6 +4804,7 @@ playerTab:AddSlider({ Name = "JumpPower", Min = 50, Max = 300, Default = 50, Inc
 
 local FlySt = { On = false, BV = nil, Speed = 50 }
 local function setFly(on)
+    if on and FlySt.On and FlySt.BV and FlySt.BV.Parent then return end
     FlySt.On = on
     local hrp = getHRP()
     if FlySt.BV then pcall(function() FlySt.BV:Destroy() end) FlySt.BV = nil end
@@ -3519,26 +4819,78 @@ local function setFly(on)
     FlySt.BV = bv
     task.spawn(function()
         while FlySt.On and bv.Parent do
-            local dir = Vector3.zero
-            local cam = WS.CurrentCamera
-            if cam then
-                local look = cam.CFrame.LookVector
-                local right = cam.CFrame.RightVector
-                if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + look end
-                if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - look end
-                if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + right end
-                if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - right end
-                if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
-                if UserInputService:IsKeyDown(Enum.KeyCode.Q) then dir = dir - Vector3.new(0, 1, 0) end
-                if dir.Magnitude > 0 then dir = dir.Unit end
+            local velocity = Vector3.zero
+            local hrpNow = getHRP()
+            local speedLimit = FlySt.Speed
+            if Coop.Enabled and Coop.FlightSpeed then
+                speedLimit = math.max(speedLimit, Coop.FlightSpeed)
             end
-            bv.Velocity = dir * FlySt.Speed
+            if Coop.Enabled and Coop.MotionBlocked then
+                velocity = Vector3.zero
+                if hrpNow then pcall(function() hrpNow.AssemblyLinearVelocity = Vector3.zero end) end
+            elseif Coop.Enabled and Coop.Braking then
+                velocity = Vector3.zero
+                if hrpNow then pcall(function() hrpNow.AssemblyLinearVelocity = Vector3.zero end) end
+            elseif Coop.Enabled and Coop.FlyTargetPlayer then
+                local targetPlayer = Coop.FlyTargetPlayer
+                local tchar = targetPlayer and targetPlayer.Character
+                local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+                if thrp and hrpNow then
+                    local targetPos = thrp.Position + (Coop.FlyTargetOffset or Vector3.new(0, 5, 0))
+                    local delta = targetPos - hrpNow.Position
+                    local dist = delta.Magnitude
+                    if dist > 2.5 then
+                        local speed = math.min(speedLimit, math.max(1.5, dist * 1.5))
+                        velocity = delta.Unit * speed
+                    else
+                        pcall(function() hrpNow.AssemblyLinearVelocity = Vector3.zero end)
+                    end
+                end
+            elseif Coop.Enabled and Coop.FlyTarget then
+                local targetPos = Coop.FlyTarget
+                if Coop.Zigzag and Coop.ZigzagBase then
+                    local now = os.clock()
+                    local index = Coop.ZigzagIndex or 0
+                    local side = Coop.ZigzagBase.RightVector
+                    local lateral = coopTriangle(now * 1.8 + index * 0.13) * 18
+                    local vertical = coopTriangle(now * 2.3 + index * 0.17) * 4
+                    targetPos = Coop.ZigzagBase.Position + side * lateral
+                        + Vector3.new(0, 5 + vertical, 0)
+                end
+                if hrpNow then
+                    local delta = targetPos - hrpNow.Position
+                    local dist = delta.Magnitude
+                    if dist > 2.5 then
+                        local speed = math.min(speedLimit, math.max(1.5, dist * 1.5))
+                        velocity = delta.Unit * speed
+                    else
+                        pcall(function() hrpNow.AssemblyLinearVelocity = Vector3.zero end)
+                    end
+                end
+            else
+                local dir = Vector3.zero
+                local cam = WS.CurrentCamera
+                if cam then
+                    local look = cam.CFrame.LookVector
+                    local right = cam.CFrame.RightVector
+                    if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + look end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - look end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + right end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - right end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.Q) then dir = dir - Vector3.new(0, 1, 0) end
+                    if dir.Magnitude > 0 then dir = dir.Unit end
+                end
+                velocity = dir * speedLimit
+            end
+            bv.Velocity = velocity
             task.wait()
         end
         pcall(function() bv:Destroy() end)
         if FlySt.BV == bv then FlySt.BV = nil end
     end)
 end
+Coop.SetFly = setFly
 
 playerTab:AddToggle({ Name = "Fly", Default = false, Callback = setFly })
 playerTab:AddSlider({ Name = "Скорость полёта", Min = 10, Max = 200, Default = 50, Increment = 5,
@@ -3792,6 +5144,6 @@ refreshBuildList()
 refreshMusicList()
 buildStatus("Готово. Положите .Build файлы в папку builds/ и нажмите «Обновить список файлов».")
 _G.NebulaBABFT = {
-    BuildEng = BuildEng, Farm = Farm,
+    BuildEng = BuildEng, Farm = Farm, Coop = Coop,
     ApplyTransforms = applyTransforms, ParseBuildFile = parseBuildFile,
 }
