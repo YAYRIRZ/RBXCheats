@@ -43,14 +43,21 @@ return function(key)
         return table.concat(out)
     end
 
-    local function mask32(x)
-        return bit32.band(x, 0xFFFFFFFF)
+    local function mul32(a, b)
+        a = bit32.band(a, 0xFFFFFFFF)
+        b = bit32.band(b, 0xFFFFFFFF)
+        local ah = bit32.rshift(a, 16)
+        local al = bit32.band(a, 0xFFFF)
+        local bh = bit32.rshift(b, 16)
+        local bl = bit32.band(b, 0xFFFF)
+        local mid = bit32.band(ah * bl + al * bh, 0xFFFF)
+        return bit32.band(al * bl + bit32.lshift(mid, 16), 0xFFFFFFFF)
     end
 
     local function seedFrom(s)
         local seed = 0
         for i = 1, #s do
-            seed = mask32(seed * 31 + string.byte(s, i))
+            seed = bit32.band(mul32(seed, 31) + string.byte(s, i), 0xFFFFFFFF)
         end
         return seed
     end
@@ -59,7 +66,7 @@ return function(key)
         local x = seedFrom(k .. ":" .. tostring(idx))
         local out = {}
         for _ = 1, n do
-            x = mask32(x * 1103515245 + 12345)
+            x = bit32.band(mul32(x, 1103515245) + 12345, 0xFFFFFFFF)
             x = bit32.band(x, 0x7FFFFFFF)
             out[#out + 1] = string.char(bit32.band(bit32.rshift(x, 16), 0xFF))
         end
@@ -86,13 +93,19 @@ return function(key)
     local parts = {}
     for i = 0, meta.parts - 1 do
         local url = BASE .. "/api/loader/part?key=" .. key .. "&i=" .. i
-        local b64 = game:HttpGet(url)
-        local raw = b64Decode(b64)          -- вот эта строка
+        local resp = game:HttpGet(url)
+        -- Если сервер отдаёт JSON {"ok":true,"data":"..."}, достаём поле data/part/chunk
+        if string.sub(resp, 1, 1) == "{" then
+            local parsed = HttpService:JSONDecode(resp)
+            resp = parsed.data or parsed.part or parsed.chunk or resp
+        end
+        local raw = b64Decode(resp)
         parts[#parts + 1] = xorBytes(raw, key, i)
     end
 
     -- assemble and run
     local code = table.concat(parts, "")
+    print("[Nebula] decoded len:", #code, "head:", string.sub(code, 1, 50))
     local fn, err = loadstring(code)
     if not fn then
         error("Nebula: script compile error: " .. tostring(err))
