@@ -1,9 +1,3 @@
---[[
-  NebulaLoader.lua
-  Загружается с GitHub по короткому loadstring. По ключу докачивает основной
-  скрипт ПО ЧАСТЯМ (чтобы нельзя было легко сдампить один файл) и собирает его.
-  Версия на сервере проверяет ключ (жив 32ч) и подписку.
-]]
 return function(key)
     local ok, HttpService = pcall(function() return game:GetService("HttpService") end)
     if not ok then HttpService = game:GetService("HttpService") end
