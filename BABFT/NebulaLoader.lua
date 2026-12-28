@@ -3,7 +3,9 @@ return function(key)
     local HttpService = game:GetService("HttpService")
     local BASE = "https://nebula.zerostudio.bond"
 
-    local function mask32(x) return x & 0xFFFFFFFF end
+    local function mask32(x)
+        return bit32.band(x, 0xFFFFFFFF)
+    end
 
     local function seedFrom(s)
         local seed = 0
@@ -18,8 +20,8 @@ return function(key)
         local out = {}
         for _ = 1, n do
             x = mask32(x * 1103515245 + 12345)
-            x = x & 0x7FFFFFFF
-            out[#out + 1] = string.char((x >> 16) & 0xFF)
+            x = bit32.band(x, 0x7FFFFFFF)
+            out[#out + 1] = string.char(bit32.band(bit32.rshift(x, 16), 0xFF))
         end
         return table.concat(out)
     end
@@ -28,7 +30,7 @@ return function(key)
         local ks = keystream(k, idx, #data)
         local t = {}
         for i = 1, #data do
-            t[#t + 1] = string.char(string.byte(data, i) ~ string.byte(ks, i))
+            t[#t + 1] = string.char(bit32.bxor(string.byte(data, i), string.byte(ks, i)))
         end
         return table.concat(t)
     end
