@@ -87,7 +87,7 @@ return function(key)
     for i = 0, meta.parts - 1 do
         local url = BASE .. "/api/loader/part?key=" .. key .. "&i=" .. i
         local b64 = game:HttpGet(url)
-        local raw = b64Decode(b64)
+        local raw = HttpService:Base64Decode(b64)
         parts[#parts + 1] = xorBytes(raw, key, i)
     end
 
