@@ -1,11 +1,10 @@
+-- NebulaLoader - loads script in parts, XOR-decoded, runs it
 return function(key)
-    local ok, HttpService = pcall(function() return game:GetService("HttpService") end)
-    if not ok then HttpService = game:GetService("HttpService") end
-
+    local HttpService = game:GetService("HttpService")
     local BASE = "https://nebula.zerostudio.bond"
 
-    -- XOR-"поток", полностью совпадает с серверным (app/security.py).
     local function mask32(x) return x & 0xFFFFFFFF end
+
     local function seedFrom(s)
         local seed = 0
         for i = 1, #s do
@@ -13,18 +12,20 @@ return function(key)
         end
         return seed
     end
-    local function keystream(key, index, length)
-        local x = seedFrom(key .. ":" .. tostring(index))
+
+    local function keystream(k, idx, n)
+        local x = seedFrom(k .. ":" .. tostring(idx))
         local out = {}
-        for _ = 1, length do
+        for _ = 1, n do
             x = mask32(x * 1103515245 + 12345)
             x = x & 0x7FFFFFFF
             out[#out + 1] = string.char((x >> 16) & 0xFF)
         end
         return table.concat(out)
     end
-    local function xorBytes(data, key, index)
-        local ks = keystream(key, index, #data)
+
+    local function xorBytes(data, k, idx)
+        local ks = keystream(k, idx, #data)
         local t = {}
         for i = 1, #data do
             t[#t + 1] = string.char(string.byte(data, i) ~ string.byte(ks, i))
@@ -32,14 +33,14 @@ return function(key)
         return table.concat(t)
     end
 
-    -- 1) meta: сколько частей
+    -- fetch meta
     local metaRaw = game:HttpGet(BASE .. "/api/loader/meta?key=" .. key)
     local meta = HttpService:JSONDecode(metaRaw)
     if not meta.ok then
-        error("Nebula: ключ недействителен (" .. tostring(meta.msg or "?") .. ")")
+        error("Nebula: invalid key (" .. tostring(meta.msg or "?") .. ")")
     end
 
-    -- 2) качаем части, расшифровываем
+    -- fetch parts and decode
     local parts = {}
     for i = 0, meta.parts - 1 do
         local url = BASE .. "/api/loader/part?key=" .. key .. "&i=" .. i
@@ -48,11 +49,11 @@ return function(key)
         parts[#parts + 1] = xorBytes(raw, key, i)
     end
 
-    -- 3) собираем и запускаем
+    -- assemble and run
     local code = table.concat(parts, "")
     local fn, err = loadstring(code)
     if not fn then
-        error("Nebula: ошибка сборки скрипта: " .. tostring(err))
+        error("Nebula: script compile error: " .. tostring(err))
     end
     fn()
 end
